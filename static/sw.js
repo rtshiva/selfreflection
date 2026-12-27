@@ -1,4 +1,4 @@
-const CACHE_NAME = "judgment-app-v1";
+const CACHE_NAME = "judgment-app-v2";
 const SHELL_ASSETS = [
   "/",
   "/static/styles.css",
@@ -25,19 +25,19 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
-  if (url.pathname.startsWith("/api/")) {
+  if (url.pathname.startsWith("/api/") || event.request.method !== "GET") {
     return;
   }
+  // Network-first for app shell so updates apply immediately on Windows/macOS/iOS
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      return (
-        cached ||
-        fetch(event.request).then((resp) => {
+    fetch(event.request)
+      .then((resp) => {
+        if (resp && resp.ok) {
           const copy = resp.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-          return resp;
-        })
-      );
-    })
+        }
+        return resp;
+      })
+      .catch(() => caches.match(event.request))
   );
 });

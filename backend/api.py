@@ -1,13 +1,14 @@
 from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
-from backend.analytics.queries import analytics_dashboard
+from backend.analytics.queries import analytics_dashboard, habit_stats
 from backend.config import get_db_path
 from backend.core.bias_engine import PREMORTEM_PROMPT, get_default_bias_questions
 from backend.core.lifecycle import (
+    add_amendment_safe,
     add_assumption_safe,
     add_bias_check_safe,
     add_confidence_update_safe,
@@ -15,18 +16,27 @@ from backend.core.lifecycle import (
     add_reason_safe,
     add_thought_message_safe,
     apply_principle_safe,
+    archive_entry_safe,
     commit_entry_safe,
     create_entry_safe,
     create_principle_safe,
+    delete_draft_safe,
+    delete_principle_safe,
+    delete_thought_message_safe,
     get_entry_detail,
     log_habit_safe,
     render_markdown_export,
+    reset_all_safe,
     review_entry_safe,
+    toggle_thought_message_safe,
     update_draft_safe,
+    update_principle_safe,
 )
 from backend.db import repository
 
 router = APIRouter(prefix="/api")
+
+ISO_DATE_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
 
 
 # ---------------- Schemas ----------------
@@ -42,7 +52,7 @@ class EntryCreate(BaseModel):
     falsification_trigger: Optional[str] = None
     cue_if: Optional[str] = None
     action_then: Optional[str] = None
-    review_date: Optional[str] = None
+    review_date: Optional[str] = Field(default=None, pattern=ISO_DATE_PATTERN)
     commit_now: bool = False
 
 
@@ -56,7 +66,17 @@ class EntryPatch(BaseModel):
     falsification_trigger: Optional[str] = None
     cue_if: Optional[str] = None
     action_then: Optional[str] = None
-    review_date: Optional[str] = None
+    review_date: Optional[str] = Field(default=None, pattern=ISO_DATE_PATTERN)
+
+
+class ArchivePayload(BaseModel):
+    reason: Optional[str] = None
+
+
+class AmendmentCreate(BaseModel):
+    target_field: str = Field(..., pattern="^(statement|resolution_criteria|premortem_text|review|note)$")
+    note: str
+    reason: str
 
 
 class ThoughtMessageCreate(BaseModel):
@@ -95,7 +115,7 @@ class ReviewCreate(BaseModel):
 
 
 class HabitLogCreate(BaseModel):
-    log_date: str
+    log_date: str = Field(..., pattern=ISO_DATE_PATTERN)
     completed: bool
     note: Optional[str] = None
 
@@ -108,6 +128,15 @@ class LearningCreate(BaseModel):
 class PrincipleCreate(BaseModel):
     principle_text: str
     domain: Optional[str] = None
+
+
+class PrinciplePatch(BaseModel):
+    principle_text: Optional[str] = None
+    domain: Optional[str] = None
+
+
+class ResetPayload(BaseModel):
+    confirm: str
 
 
 def _handle_err(exc: Exception) -> None:
@@ -124,6 +153,7 @@ def _handle_err(exc: Exception) -> None:
 def health() -> dict[str, Any]:
     return {
         "status": "ok",
+        "schema_version": repository.CURRENT_SCHEMA_VERSION,
         "db_path": str(get_db_path()),
         "premortem_prompt": PREMORTEM_PROMPT,
         "bias_questions": get_default_bias_questions(5),
@@ -134,22 +164,19 @@ def health() -> dict[str, Any]:
 
 @router.get("/entries")
 def list_entries(
-    status: Optional[str] = Query(default=None),
-    entry_type: Optional[str] = Query(default=None),
+    status: Optional[str] = Query(default=None, pattern="^(draft|open|reviewed|archived)$"),
+    entry_type: Optional[str] = Query(default=None, pattern="^(prediction|decision|habit)$"),
     domain: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None),
+    today: Optional[str] = Query(default=None, pattern=ISO_DATE_PATTERN),
 ) -> list[dict[str, Any]]:
-    rows = repository.list_entries(status=status, entry_type=entry_type, domain=domain)
-    # Enrich with latest confidence & habit count for fast list rendering
-    enriched = []
+    rows = repository.list_entries(status=status, entry_type=entry_type, domain=domain, search=search)
     for r in rows:
-        updates = repository.get_confidence_updates(r["entry_id"])
-        r["latest_confidence"] = updates[-1]["new_confidence"] if updates else r["initial_confidence"]
-        r["update_count"] = len(updates)
         if r["entry_type"] == "habit":
             logs = repository.get_habit_logs(r["entry_id"])
-            r["habit_logs"] = logs[:14]
-        enriched.append(r)
-    return enriched
+            r["habit_logs"] = logs[:30]
+            r["habit_stats"] = habit_stats(logs, today_str=today)
+    return rows
 
 
 @router.post("/entries", status_code=201)
@@ -183,6 +210,15 @@ def patch_entry(entry_id: int, payload: EntryPatch) -> dict[str, Any]:
     return detail
 
 
+@router.delete("/entries/{entry_id}")
+def delete_draft(entry_id: int) -> dict[str, bool]:
+    try:
+        delete_draft_safe(entry_id)
+    except (ValueError, LookupError) as exc:
+        _handle_err(exc)
+    return {"deleted": True}
+
+
 @router.post("/entries/{entry_id}/commit")
 def commit_entry(entry_id: int) -> dict[str, Any]:
     try:
@@ -192,6 +228,26 @@ def commit_entry(entry_id: int) -> dict[str, Any]:
     detail = get_entry_detail(entry_id)
     assert detail is not None
     return detail
+
+
+@router.post("/entries/{entry_id}/archive")
+def archive_entry(entry_id: int, payload: ArchivePayload | None = None) -> dict[str, Any]:
+    try:
+        archive_entry_safe(entry_id, reason=payload.reason if payload else None)
+    except (ValueError, LookupError) as exc:
+        _handle_err(exc)
+    detail = get_entry_detail(entry_id)
+    assert detail is not None
+    return detail
+
+
+@router.post("/entries/{entry_id}/amendments", status_code=201)
+def add_amendment(entry_id: int, payload: AmendmentCreate) -> dict[str, Any]:
+    try:
+        aid = add_amendment_safe(entry_id, payload.target_field, payload.note, payload.reason)
+    except (ValueError, LookupError) as exc:
+        _handle_err(exc)
+    return {"amendment_id": aid, "entry_id": entry_id}
 
 
 # ---------------- Thought Messages (Monologue Scratchpad) ----------------
@@ -207,17 +263,18 @@ def add_message(entry_id: int, payload: ThoughtMessageCreate) -> dict[str, Any]:
 
 @router.post("/messages/{message_id}/toggle")
 def toggle_message(message_id: int) -> dict[str, Any]:
-    updated = repository.toggle_thought_message_role(message_id)
-    if not updated:
-        raise HTTPException(status_code=404, detail="Message not found")
-    return updated
+    try:
+        return toggle_thought_message_safe(message_id)
+    except (ValueError, LookupError) as exc:
+        _handle_err(exc)
 
 
 @router.delete("/messages/{message_id}")
 def delete_message(message_id: int) -> dict[str, bool]:
-    deleted = repository.delete_thought_message(message_id)
-    if not deleted:
-        raise HTTPException(status_code=404, detail="Message not found")
+    try:
+        delete_thought_message_safe(message_id)
+    except (ValueError, LookupError) as exc:
+        _handle_err(exc)
     return {"deleted": True}
 
 
@@ -310,6 +367,23 @@ def create_principle(payload: PrincipleCreate) -> dict[str, Any]:
     return {"principle_id": pid, "principle_text": payload.principle_text.strip(), "domain": payload.domain}
 
 
+@router.patch("/principles/{principle_id}")
+def patch_principle(principle_id: int, payload: PrinciplePatch) -> dict[str, Any]:
+    try:
+        return update_principle_safe(principle_id, payload.principle_text, payload.domain)
+    except (ValueError, LookupError) as exc:
+        _handle_err(exc)
+
+
+@router.delete("/principles/{principle_id}")
+def delete_principle(principle_id: int) -> dict[str, bool]:
+    try:
+        delete_principle_safe(principle_id)
+    except (ValueError, LookupError) as exc:
+        _handle_err(exc)
+    return {"deleted": True}
+
+
 @router.post("/entries/{entry_id}/principles/{principle_id}")
 def link_principle(entry_id: int, principle_id: int) -> dict[str, bool]:
     try:
@@ -319,7 +393,7 @@ def link_principle(entry_id: int, principle_id: int) -> dict[str, bool]:
     return {"linked": True}
 
 
-# ---------------- Analytics & Export ----------------
+# ---------------- Analytics, Export, Backup & Reset ----------------
 
 @router.get("/analytics")
 def get_analytics(domain: Optional[str] = Query(default=None)) -> dict[str, Any]:
@@ -327,8 +401,11 @@ def get_analytics(domain: Optional[str] = Query(default=None)) -> dict[str, Any]
 
 
 @router.get("/export/json")
-def export_json() -> dict[str, Any]:
-    return repository.export_all_data()
+def export_json() -> JSONResponse:
+    return JSONResponse(
+        content=repository.export_all_data(),
+        headers={"Content-Disposition": 'attachment; filename="judgment_archive.json"'},
+    )
 
 
 @router.get("/export/markdown", response_class=PlainTextResponse)
@@ -344,3 +421,11 @@ def export_markdown() -> PlainTextResponse:
 def create_backup() -> dict[str, Any]:
     dest = repository.backup_db()
     return {"backup_path": str(dest) if dest else None}
+
+
+@router.post("/reset")
+def reset_all(payload: ResetPayload) -> dict[str, Any]:
+    try:
+        return reset_all_safe(payload.confirm)
+    except ValueError as exc:
+        _handle_err(exc)

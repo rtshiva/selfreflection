@@ -7,6 +7,7 @@ VALID_ROLES = ("self", "critic")
 VALID_RESOLUTIONS = ("true", "false", "ambiguous", "cancelled")
 VALID_OUTCOMES = ("better", "same", "worse")
 VALID_BIAS_RESPONSES = ("yes", "no", "unsure")
+VALID_AMENDMENT_TARGETS = ("statement", "resolution_criteria", "premortem_text", "review", "note")
 
 
 def _validate_prob(val: float | None, name: str) -> None:
@@ -87,7 +88,7 @@ def update_draft_safe(entry_id: int, fields: dict[str, Any]) -> dict[str, Any]:
     if not entry:
         raise LookupError("Entry not found")
     if entry["is_locked"] == 1:
-        raise ValueError("Cannot edit a locked/committed entry. Use confidence updates instead.")
+        raise ValueError("Cannot edit a locked/committed entry. Use confidence updates or amendments instead.")
     _validate_prob(fields.get("base_rate"), "base_rate")
     _validate_prob(fields.get("initial_confidence"), "initial_confidence")
     if "statement" in fields and (not fields["statement"] or not fields["statement"].strip()):
@@ -96,6 +97,15 @@ def update_draft_safe(entry_id: int, fields: dict[str, Any]) -> dict[str, Any]:
     updated = repository.get_entry(entry_id)
     assert updated is not None
     return updated
+
+
+def delete_draft_safe(entry_id: int) -> None:
+    entry = repository.get_entry(entry_id)
+    if not entry:
+        raise LookupError("Entry not found")
+    if entry["is_locked"] == 1:
+        raise ValueError("Cannot delete a locked/committed entry; archive it instead")
+    repository.delete_draft_entry(entry_id)
 
 
 def commit_entry_safe(entry_id: int) -> dict[str, Any]:
@@ -118,14 +128,68 @@ def commit_entry_safe(entry_id: int) -> dict[str, Any]:
     return updated
 
 
+def archive_entry_safe(entry_id: int, reason: str | None = None) -> dict[str, Any]:
+    entry = repository.get_entry(entry_id)
+    if not entry:
+        raise LookupError("Entry not found")
+    if entry["status"] == "draft":
+        raise ValueError("Draft entries should be deleted, not archived")
+    if entry["status"] == "archived":
+        raise ValueError("Entry is already archived")
+    repository.set_entry_status(entry_id, "archived")
+    if reason and reason.strip():
+        repository.add_amendment(entry_id, "note", "Entry archived", reason.strip())
+    updated = repository.get_entry(entry_id)
+    assert updated is not None
+    return updated
+
+
+def add_amendment_safe(entry_id: int, target_field: str, note: str, reason: str) -> int:
+    entry = repository.get_entry(entry_id)
+    if not entry:
+        raise LookupError("Entry not found")
+    if entry["is_locked"] != 1:
+        raise ValueError("Amendments are for locked entries; edit the draft directly instead")
+    if target_field not in VALID_AMENDMENT_TARGETS:
+        raise ValueError(f"target_field must be one of {VALID_AMENDMENT_TARGETS}")
+    if not note or not note.strip():
+        raise ValueError("Amendment note cannot be empty")
+    if not reason or not reason.strip():
+        raise ValueError("A reason is required for amendments")
+    return repository.add_amendment(entry_id, target_field, note.strip(), reason.strip())
+
+
 def add_thought_message_safe(entry_id: int, role: str, text: str) -> int:
-    if not repository.get_entry(entry_id):
+    entry = repository.get_entry(entry_id)
+    if not entry:
         raise LookupError("Entry not found")
     if role not in VALID_ROLES:
         raise ValueError(f"role must be one of {VALID_ROLES}")
     if not text or not text.strip():
         raise ValueError("Message text cannot be empty")
     return repository.add_thought_message(entry_id, role, text.strip())
+
+
+def toggle_thought_message_safe(message_id: int) -> dict[str, Any]:
+    msg = repository.get_thought_message(message_id)
+    if not msg:
+        raise LookupError("Message not found")
+    entry = repository.get_entry(msg["entry_id"])
+    if entry and entry["is_locked"] == 1:
+        raise ValueError("Cannot alter thought messages on a locked entry")
+    updated = repository.toggle_thought_message_role(message_id)
+    assert updated is not None
+    return updated
+
+
+def delete_thought_message_safe(message_id: int) -> None:
+    msg = repository.get_thought_message(message_id)
+    if not msg:
+        raise LookupError("Message not found")
+    entry = repository.get_entry(msg["entry_id"])
+    if entry and entry["is_locked"] == 1:
+        raise ValueError("Cannot delete thought messages on a locked entry")
+    repository.delete_thought_message(message_id)
 
 
 def add_confidence_update_safe(entry_id: int, new_confidence: float, reason: str) -> int:
@@ -193,8 +257,11 @@ def log_habit_safe(entry_id: int, log_date: str, completed: bool, note: str | No
 
 
 def add_assumption_safe(entry_id: int, text: str, confidence: float | None = None) -> int:
-    if not repository.get_entry(entry_id):
+    entry = repository.get_entry(entry_id)
+    if not entry:
         raise LookupError("Entry not found")
+    if entry["is_locked"] == 1:
+        raise ValueError("Cannot add assumptions retroactively to a locked entry")
     if not text or not text.strip():
         raise ValueError("Assumption cannot be empty")
     _validate_prob(confidence, "confidence")
@@ -202,8 +269,11 @@ def add_assumption_safe(entry_id: int, text: str, confidence: float | None = Non
 
 
 def add_reason_safe(entry_id: int, text: str, weight: float | None = None) -> int:
-    if not repository.get_entry(entry_id):
+    entry = repository.get_entry(entry_id)
+    if not entry:
         raise LookupError("Entry not found")
+    if entry["is_locked"] == 1:
+        raise ValueError("Cannot add reasons retroactively to a locked entry")
     if not text or not text.strip():
         raise ValueError("Reason cannot be empty")
     _validate_prob(weight, "weight")
@@ -217,8 +287,11 @@ def add_bias_check_safe(
     user_response: str,
     note: str | None = None,
 ) -> int:
-    if not repository.get_entry(entry_id):
+    entry = repository.get_entry(entry_id)
+    if not entry:
         raise LookupError("Entry not found")
+    if entry["is_locked"] == 1:
+        raise ValueError("Cannot add bias checks retroactively to a locked entry")
     if user_response not in VALID_BIAS_RESPONSES:
         raise ValueError(f"user_response must be one of {VALID_BIAS_RESPONSES}")
     return repository.add_bias_check(entry_id, bias_type, question, user_response, note)
@@ -240,10 +313,39 @@ def create_principle_safe(text: str, domain: str | None = None) -> int:
     return repository.create_principle(text.strip(), domain.strip() if domain else None)
 
 
+def update_principle_safe(principle_id: int, text: str | None = None, domain: str | None = None) -> dict[str, Any]:
+    if not repository.get_principle(principle_id):
+        raise LookupError("Principle not found")
+    if text is not None and not text.strip():
+        raise ValueError("Principle cannot be empty")
+    repository.update_principle(
+        principle_id,
+        text=text.strip() if text is not None else None,
+        domain=domain.strip() if domain is not None else None,
+    )
+    updated = repository.get_principle(principle_id)
+    assert updated is not None
+    return updated
+
+
+def delete_principle_safe(principle_id: int) -> None:
+    if not repository.delete_principle(principle_id):
+        raise LookupError("Principle not found")
+
+
 def apply_principle_safe(entry_id: int, principle_id: int) -> None:
     if not repository.get_entry(entry_id):
         raise LookupError("Entry not found")
+    if not repository.get_principle(principle_id):
+        raise LookupError("Principle not found")
     repository.link_principle(entry_id, principle_id, increment=True)
+
+
+def reset_all_safe(confirm: str) -> dict[str, Any]:
+    if confirm != "RESET":
+        raise ValueError('Confirmation must be exactly "RESET"')
+    backup_path = repository.reset_database()
+    return {"reset": True, "backup_path": str(backup_path) if backup_path else None}
 
 
 def get_entry_detail(entry_id: int) -> dict[str, Any] | None:
@@ -257,6 +359,7 @@ def get_entry_detail(entry_id: int) -> dict[str, Any] | None:
         "latest_confidence": latest_conf,
         "thought_messages": repository.get_thought_messages(entry_id),
         "confidence_updates": updates,
+        "amendments": repository.get_amendments(entry_id),
         "assumptions": repository.get_assumptions(entry_id),
         "reasons": repository.get_reasons(entry_id),
         "bias_checks": repository.get_bias_checks(entry_id),
@@ -271,7 +374,7 @@ def render_markdown_export(data: dict[str, Any]) -> str:
     lines: list[str] = [
         "# Judgment & Forecasting Archive",
         "",
-        f"Exported at: `{data['exported_at']}`",
+        f"Schema version: `{data.get('schema_version', 1)}` | Exported at: `{data['exported_at']}`",
         "",
     ]
     if data.get("principles"):
@@ -304,6 +407,10 @@ def render_markdown_export(data: dict[str, Any]) -> str:
             lines.append("- Confidence updates:")
             for u in e["confidence_updates"]:
                 lines.append(f"  - `{u['updated_at']}` → `{u['new_confidence']:.2f}` ({u['reason']})")
+        if e.get("amendments"):
+            lines.append("- Amendments:")
+            for a in e["amendments"]:
+                lines.append(f"  - `{a['amended_at']}` [{a['target_field']}]: {a['note']} (*Reason:* {a['reason']})")
         if e.get("thought_messages"):
             lines.append("- Thinking thread:")
             for m in e["thought_messages"]:

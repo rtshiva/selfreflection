@@ -5,7 +5,9 @@ const state = {
   tab: "think",
   meta: null,
   activeDraftId: Number(localStorage.getItem("judgment_active_draft_id")) || null,
-  principles: [],
+  historyStatus: "reviewed",
+  historySearch: "",
+  analyticsDomain: "",
 };
 
 function toast(msg, isErr = false) {
@@ -13,10 +15,10 @@ function toast(msg, isErr = false) {
   toastEl.style.background = isErr ? "var(--danger)" : "var(--text)";
   toastEl.classList.remove("hidden");
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => toastEl.classList.add("hidden"), 2600);
+  toast._t = setTimeout(() => toastEl.classList.add("hidden"), 2800);
 }
 
-async function api(path, opts = {}) {
+async function api(path, opts = {}, _retried = false) {
   const pin = localStorage.getItem("judgment_pin");
   const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
   if (pin) headers["X-Judgment-Pin"] = pin;
@@ -27,11 +29,11 @@ async function api(path, opts = {}) {
       const body = await res.json();
       msg = body.detail || msg;
     } catch {}
-    if (res.status === 401) {
+    if (res.status === 401 && !_retried) {
       const entered = prompt("Enter LAN PIN:");
       if (entered) {
         localStorage.setItem("judgment_pin", entered);
-        return api(path, opts);
+        return api(path, opts, true);
       }
     }
     throw new Error(msg);
@@ -40,18 +42,53 @@ async function api(path, opts = {}) {
   return ct.includes("application/json") ? res.json() : res.text();
 }
 
+async function downloadExport(url, filename) {
+  try {
+    const pin = localStorage.getItem("judgment_pin");
+    const headers = pin ? { "X-Judgment-Pin": pin } : {};
+    const res = await fetch(url, { headers });
+    if (!res.ok) throw new Error(`Export failed (${res.status})`);
+    const blob = await res.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function withBusy(btn, fn) {
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  try {
+    await fn();
+  } catch (err) {
+    toast(err.message || "Request failed", true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 function esc(str) {
   return String(str ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 function todayISO(offsetDays = 0) {
   const d = new Date();
   d.setDate(d.getDate() + offsetDays);
-  return d.toISOString().slice(0, 10);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
 }
 
 function setTab(tab) {
@@ -66,10 +103,18 @@ document.querySelectorAll(".nav-btn").forEach((btn) => {
   btn.addEventListener("click", () => setTab(btn.dataset.tab));
 });
 
+document.getElementById("side-export-md")?.addEventListener("click", () =>
+  downloadExport("/api/export/markdown", "judgment_archive.md")
+);
+document.getElementById("side-export-json")?.addEventListener("click", () =>
+  downloadExport("/api/export/json", "judgment_archive.json")
+);
+
 async function render() {
   try {
     if (state.tab === "think") await renderThink();
     else if (state.tab === "due") await renderDue();
+    else if (state.tab === "history") await renderHistory();
     else if (state.tab === "habits") await renderHabits();
     else if (state.tab === "analytics") await renderAnalytics();
     else if (state.tab === "principles") await renderPrinciples();
@@ -85,7 +130,6 @@ async function renderThink() {
     api("/api/principles"),
     api("/api/entries?status=draft"),
   ]);
-  state.principles = principles;
 
   let activeDraft = null;
   if (state.activeDraftId) {
@@ -102,7 +146,8 @@ async function renderThink() {
     }
   }
 
-  const draftBuf = JSON.parse(localStorage.getItem("judgment_form_draft") || "{}");
+  const draftBuf = activeDraft ? {} : JSON.parse(localStorage.getItem("judgment_form_draft") || "{}");
+  const entryType = activeDraft?.entry_type || draftBuf.entry_type || "prediction";
 
   root.innerHTML = `
     <h1>Think &amp; Commit</h1>
@@ -132,9 +177,9 @@ async function renderThink() {
         <div>
           <label for="f-type">Type</label>
           <select id="f-type" ${activeDraft ? "disabled" : ""}>
-            <option value="prediction" ${(activeDraft?.entry_type || draftBuf.entry_type) === "prediction" ? "selected" : ""}>Prediction</option>
-            <option value="decision" ${(activeDraft?.entry_type || draftBuf.entry_type) === "decision" ? "selected" : ""}>Decision</option>
-            <option value="habit" ${(activeDraft?.entry_type || draftBuf.entry_type) === "habit" ? "selected" : ""}>Habit (If–Then)</option>
+            <option value="prediction" ${entryType === "prediction" ? "selected" : ""}>Prediction</option>
+            <option value="decision" ${entryType === "decision" ? "selected" : ""}>Decision</option>
+            <option value="habit" ${entryType === "habit" ? "selected" : ""}>Habit (If–Then)</option>
           </select>
         </div>
         <div>
@@ -180,19 +225,39 @@ async function renderThink() {
         <div class="grid-2">
           <div>
             <label for="f-cue">If (Cue)</label>
-            <input type="text" id="f-cue" placeholder="After morning coffee..." value="${esc(activeDraft?.cue_if ?? "")}" />
+            <input type="text" id="f-cue" placeholder="After morning coffee..." value="${esc(activeDraft?.cue_if ?? draftBuf.cue_if ?? "")}" />
           </div>
           <div>
             <label for="f-action">Then (Action)</label>
-            <input type="text" id="f-action" placeholder="Read 10 pages before checking phone" value="${esc(activeDraft?.action_then ?? "")}" />
+            <input type="text" id="f-action" placeholder="Read 10 pages before checking phone" value="${esc(activeDraft?.action_then ?? draftBuf.action_then ?? "")}" />
           </div>
         </div>
       </div>
+
+      ${
+        principles.length
+          ? `<div style="margin-top:12px;">
+              <label>Apply Relevant Principles</label>
+              <div class="row">
+                ${principles
+                  .map(
+                    (p) =>
+                      `<label style="display:flex;align-items:center;gap:6px;font-weight:400;margin:2px 8px 2px 0;color:var(--text);">
+                        <input type="checkbox" class="chk-principle" value="${p.principle_id}" />
+                        <span>${esc(p.principle_text)}</span>
+                      </label>`
+                  )
+                  .join("")}
+              </div>
+            </div>`
+          : ""
+      }
 
       <div class="row" style="margin-top:16px;">
         <button class="btn" id="btn-save-draft">${activeDraft ? "Update Draft" : "Save Draft"}</button>
         <button class="btn btn-primary" id="btn-commit">Commit &amp; Lock</button>
         ${activeDraft ? `<button class="btn" id="btn-new-blank">Start Fresh</button>` : ""}
+        ${activeDraft ? `<button class="btn btn-danger" id="btn-delete-draft">Delete Draft</button>` : ""}
       </div>
     </div>
 
@@ -272,12 +337,16 @@ async function renderThink() {
     };
   }
 
+  function selectedPrincipleIds() {
+    return Array.from(document.querySelectorAll(".chk-principle:checked")).map((c) => Number(c.value));
+  }
+
   function saveLocalBuffer() {
     if (!activeDraft) {
       localStorage.setItem("judgment_form_draft", JSON.stringify(collectPayload()));
     }
   }
-  ["f-domain", "f-statement", "f-resolution", "f-premortem", "f-falsify", "f-review-date"].forEach((id) => {
+  ["f-domain", "f-statement", "f-resolution", "f-premortem", "f-falsify", "f-review-date", "f-cue", "f-action"].forEach((id) => {
     document.getElementById(id)?.addEventListener("input", saveLocalBuffer);
   });
 
@@ -293,11 +362,24 @@ async function renderThink() {
   document.getElementById("btn-new-blank")?.addEventListener("click", () => {
     state.activeDraftId = null;
     localStorage.removeItem("judgment_active_draft_id");
+    localStorage.removeItem("judgment_form_draft");
     renderThink();
   });
 
-  document.getElementById("btn-save-draft").addEventListener("click", async () => {
-    try {
+  document.getElementById("btn-delete-draft")?.addEventListener("click", (e) =>
+    withBusy(e.currentTarget, async () => {
+      if (!confirm(`Delete draft #${activeDraft.entry_id}? This cannot be undone.`)) return;
+      await api(`/api/entries/${activeDraft.entry_id}`, { method: "DELETE" });
+      state.activeDraftId = null;
+      localStorage.removeItem("judgment_active_draft_id");
+      localStorage.removeItem("judgment_form_draft");
+      toast("Draft deleted");
+      renderThink();
+    })
+  );
+
+  document.getElementById("btn-save-draft").addEventListener("click", (e) =>
+    withBusy(e.currentTarget, async () => {
       const payload = collectPayload();
       let res;
       if (activeDraft) {
@@ -313,18 +395,20 @@ async function renderThink() {
         });
         localStorage.removeItem("judgment_form_draft");
       }
+      for (const pid of selectedPrincipleIds()) {
+        await api(`/api/entries/${res.entry_id}/principles/${pid}`, { method: "POST" });
+      }
       state.activeDraftId = res.entry_id;
       localStorage.setItem("judgment_active_draft_id", String(res.entry_id));
       toast("Draft saved");
       renderThink();
-    } catch (err) {
-      toast(err.message, true);
-    }
-  });
+    })
+  );
 
-  document.getElementById("btn-commit").addEventListener("click", async () => {
-    try {
+  document.getElementById("btn-commit").addEventListener("click", (e) =>
+    withBusy(e.currentTarget, async () => {
       const payload = collectPayload();
+      let eid;
       if (activeDraft) {
         const { entry_type, ...patch } = payload;
         await api(`/api/entries/${activeDraft.entry_id}`, {
@@ -332,35 +416,42 @@ async function renderThink() {
           body: JSON.stringify(patch),
         });
         await api(`/api/entries/${activeDraft.entry_id}/commit`, { method: "POST" });
+        eid = activeDraft.entry_id;
       } else {
-        await api("/api/entries", {
+        const created = await api("/api/entries", {
           method: "POST",
           body: JSON.stringify({ ...payload, commit_now: true }),
         });
+        eid = created.entry_id;
+      }
+      for (const pid of selectedPrincipleIds()) {
+        await api(`/api/entries/${eid}/principles/${pid}`, { method: "POST" });
       }
       state.activeDraftId = null;
       localStorage.removeItem("judgment_active_draft_id");
       localStorage.removeItem("judgment_form_draft");
       toast("Committed & locked");
       setTab(payload.entry_type === "habit" ? "habits" : "due");
-    } catch (err) {
-      toast(err.message, true);
-    }
-  });
+    })
+  );
 
   if (activeDraft) {
     const msgInput = document.getElementById("msg-input");
-    const sendMsg = async (role) => {
+    const sendMsg = async (role, btn) => {
       const text = msgInput.value.trim();
       if (!text) return;
-      await api(`/api/entries/${activeDraft.entry_id}/messages`, {
-        method: "POST",
-        body: JSON.stringify({ role, text }),
-      });
-      renderThink();
+      const run = async () => {
+        await api(`/api/entries/${activeDraft.entry_id}/messages`, {
+          method: "POST",
+          body: JSON.stringify({ role, text }),
+        });
+        renderThink();
+      };
+      if (btn) await withBusy(btn, run);
+      else try { await run(); } catch (err) { toast(err.message, true); }
     };
-    document.getElementById("btn-send-self").addEventListener("click", () => sendMsg("self"));
-    document.getElementById("btn-send-critic").addEventListener("click", () => sendMsg("critic"));
+    document.getElementById("btn-send-self").addEventListener("click", (e) => sendMsg("self", e.currentTarget));
+    document.getElementById("btn-send-critic").addEventListener("click", (e) => sendMsg("critic", e.currentTarget));
     msgInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
@@ -369,14 +460,18 @@ async function renderThink() {
     });
     document.querySelectorAll(".msg").forEach((el) => {
       el.addEventListener("click", async (e) => {
-        if (e.target.dataset.del) {
-          e.stopPropagation();
-          await api(`/api/messages/${e.target.dataset.del}`, { method: "DELETE" });
+        try {
+          if (e.target.dataset.del) {
+            e.stopPropagation();
+            await api(`/api/messages/${e.target.dataset.del}`, { method: "DELETE" });
+            renderThink();
+            return;
+          }
+          await api(`/api/messages/${el.dataset.mid}/toggle`, { method: "POST" });
           renderThink();
-          return;
+        } catch (err) {
+          toast(err.message, true);
         }
-        await api(`/api/messages/${el.dataset.mid}/toggle`, { method: "POST" });
-        renderThink();
       });
     });
     const chatBox = document.getElementById("chat-box");
@@ -389,20 +484,23 @@ async function renderThink() {
 async function renderDue() {
   const open = await api("/api/entries?status=open");
   const items = open.filter((e) => e.entry_type !== "habit");
+  const today = todayISO();
 
   root.innerHTML = `
     <h1>Due &amp; Open</h1>
-    <p class="subtitle">Committed entries are immutable. Append Bayesian updates or submit your final review.</p>
+    <p class="subtitle">Sorted by earliest review date. Core commitments are locked—append updates, amendments, or submit your final review.</p>
     ${
       items.length
         ? items
-            .map(
-              (e) => `
+            .map((e) => {
+              const overdue = e.review_date && e.review_date <= today;
+              return `
           <div class="card" data-entry="${e.entry_id}">
             <div class="row space-between">
               <div class="row">
                 <span class="badge ${e.entry_type}">${e.entry_type}</span>
                 <span class="badge locked">locked</span>
+                ${overdue ? `<span class="badge" style="color:var(--danger);border-color:var(--danger);">DUE</span>` : ""}
                 ${e.domain ? `<span class="badge">${esc(e.domain)}</span>` : ""}
               </div>
               <span class="muted">Review: ${esc(e.review_date || "—")}</span>
@@ -413,6 +511,7 @@ async function renderDue() {
               <b>Initial:</b> ${e.initial_confidence != null ? Math.round(e.initial_confidence * 100) + "%" : "—"}
               ${e.update_count ? ` &rarr; <b>Latest:</b> ${Math.round(e.latest_confidence * 100)}% (${e.update_count} updates)` : ""}
               ${e.base_rate != null ? ` | <b>Base rate:</b> ${Math.round(e.base_rate * 100)}%` : ""}
+              ${e.amendment_count ? ` | <b>Amendments:</b> ${e.amendment_count}` : ""}
             </p>
             ${e.premortem_text ? `<p class="muted"><b>Premortem:</b> ${esc(e.premortem_text)}</p>` : ""}
 
@@ -430,6 +529,29 @@ async function renderDue() {
                 </div>
               </div>
               <button class="btn btn-sm btn-upd" style="margin-top:8px;">Append Update</button>
+            </details>
+
+            <div class="divider"></div>
+            <details>
+              <summary style="cursor:pointer;font-weight:600;margin-bottom:8px;">Add Clarification / Amendment</summary>
+              <div class="grid-2">
+                <div>
+                  <label>Field</label>
+                  <select class="amd-field">
+                    <option value="note">Note / Clarification</option>
+                    <option value="statement">Statement Typo</option>
+                    <option value="resolution_criteria">Resolution Criteria</option>
+                    <option value="premortem_text">Premortem</option>
+                  </select>
+                </div>
+                <div>
+                  <label>Reason</label>
+                  <input type="text" class="amd-reason" placeholder="Why is this note added?" />
+                </div>
+              </div>
+              <label>Correction / Addendum</label>
+              <textarea class="amd-note" placeholder="Original stays locked; this is appended with timestamp."></textarea>
+              <button class="btn btn-sm btn-amd" style="margin-top:8px;">Append Amendment</button>
             </details>
 
             <div class="divider"></div>
@@ -466,10 +588,13 @@ async function renderDue() {
               </div>
               <label>Actual Result</label>
               <textarea class="rev-actual" placeholder="What actually happened?"></textarea>
-              <button class="btn btn-primary btn-sm btn-rev" style="margin-top:8px;">Submit Review</button>
+              <div class="row" style="margin-top:8px;">
+                <button class="btn btn-primary btn-sm btn-rev">Submit Review</button>
+                <button class="btn btn-danger btn-sm btn-arch">Archive</button>
+              </div>
             </details>
-          </div>`
-            )
+          </div>`;
+            })
             .join("")
         : `<div class="card muted">No open predictions or decisions. Start one in Think / New.</div>`
     }
@@ -482,8 +607,8 @@ async function renderDue() {
     updVal?.addEventListener("input", () => {
       updLbl.textContent = `${Math.round(updVal.value * 100)}%`;
     });
-    card.querySelector(".btn-upd")?.addEventListener("click", async () => {
-      try {
+    card.querySelector(".btn-upd")?.addEventListener("click", (e) =>
+      withBusy(e.currentTarget, async () => {
         await api(`/api/entries/${eid}/confidence-updates`, {
           method: "POST",
           body: JSON.stringify({
@@ -493,19 +618,29 @@ async function renderDue() {
         });
         toast("Confidence updated");
         renderDue();
-      } catch (err) {
-        toast(err.message, true);
-      }
-    });
-    card.querySelector(".btn-rev")?.addEventListener("click", async () => {
-      try {
-        const resVal = card.querySelector(".rev-res").value || null;
-        const outVal = card.querySelector(".rev-out").value || null;
+      })
+    );
+    card.querySelector(".btn-amd")?.addEventListener("click", (e) =>
+      withBusy(e.currentTarget, async () => {
+        await api(`/api/entries/${eid}/amendments`, {
+          method: "POST",
+          body: JSON.stringify({
+            target_field: card.querySelector(".amd-field").value,
+            note: card.querySelector(".amd-note").value,
+            reason: card.querySelector(".amd-reason").value,
+          }),
+        });
+        toast("Amendment recorded");
+        renderDue();
+      })
+    );
+    card.querySelector(".btn-rev")?.addEventListener("click", (e) =>
+      withBusy(e.currentTarget, async () => {
         await api(`/api/entries/${eid}/review`, {
           method: "POST",
           body: JSON.stringify({
-            resolution: resVal,
-            subjective_outcome: outVal,
+            resolution: card.querySelector(".rev-res").value || null,
+            subjective_outcome: card.querySelector(".rev-out").value || null,
             process_quality: Number(card.querySelector(".rev-pq").value),
             surprise_level: Number(card.querySelector(".rev-surp").value),
             actual_result: card.querySelector(".rev-actual").value || null,
@@ -513,6 +648,144 @@ async function renderDue() {
         });
         toast("Review saved");
         renderDue();
+      })
+    );
+    card.querySelector(".btn-arch")?.addEventListener("click", (e) =>
+      withBusy(e.currentTarget, async () => {
+        const reason = prompt("Reason for archiving (optional):") || null;
+        await api(`/api/entries/${eid}/archive`, {
+          method: "POST",
+          body: JSON.stringify({ reason }),
+        });
+        toast("Entry archived");
+        renderDue();
+      })
+    );
+  });
+}
+
+// ---------------- HISTORY (REVIEWED & ARCHIVED) ----------------
+
+async function renderHistory() {
+  const qs = new URLSearchParams({ status: state.historyStatus });
+  if (state.historySearch.trim()) qs.set("search", state.historySearch.trim());
+  const items = await api(`/api/entries?${qs.toString()}`);
+
+  root.innerHTML = `
+    <h1>History &amp; Learnings</h1>
+    <p class="subtitle">Inspect past reviewed and archived entries, add learnings, and promote insights into principles.</p>
+
+    <div class="card">
+      <div class="grid-2">
+        <div>
+          <label for="h-status">Status</label>
+          <select id="h-status">
+            <option value="reviewed" ${state.historyStatus === "reviewed" ? "selected" : ""}>Reviewed</option>
+            <option value="archived" ${state.historyStatus === "archived" ? "selected" : ""}>Archived</option>
+          </select>
+        </div>
+        <div>
+          <label for="h-search">Search</label>
+          <input type="text" id="h-search" placeholder="Filter by statement, criteria, domain..." value="${esc(state.historySearch)}" />
+        </div>
+      </div>
+    </div>
+
+    ${
+      items.length
+        ? items
+            .map(
+              (e) => `
+          <div class="card" data-hist="${e.entry_id}">
+            <div class="row space-between">
+              <div class="row">
+                <span class="badge ${e.entry_type}">${e.entry_type}</span>
+                <span class="badge ${e.status}">${e.status}</span>
+                ${e.domain ? `<span class="badge">${esc(e.domain)}</span>` : ""}
+              </div>
+              <span class="muted">#${e.entry_id}</span>
+            </div>
+            <h2 style="margin-top:8px;">${esc(e.statement)}</h2>
+            <p class="muted">
+              Initial: ${e.initial_confidence != null ? Math.round(e.initial_confidence * 100) + "%" : "—"}
+              ${e.update_count ? ` &rarr; Latest: ${Math.round(e.latest_confidence * 100)}%` : ""}
+            </p>
+            <button class="btn btn-sm btn-expand-hist">View Details / Add Learning</button>
+            <div class="hist-detail hidden" style="margin-top:12px;"></div>
+          </div>`
+            )
+            .join("")
+        : `<div class="card muted">No ${esc(state.historyStatus)} entries found.</div>`
+    }
+  `;
+
+  document.getElementById("h-status").addEventListener("change", (e) => {
+    state.historyStatus = e.target.value;
+    renderHistory();
+  });
+  let st;
+  document.getElementById("h-search").addEventListener("input", (e) => {
+    clearTimeout(st);
+    st = setTimeout(() => {
+      state.historySearch = e.target.value;
+      renderHistory();
+    }, 250);
+  });
+
+  root.querySelectorAll(".card[data-hist]").forEach((card) => {
+    const eid = Number(card.dataset.hist);
+    const detailEl = card.querySelector(".hist-detail");
+    card.querySelector(".btn-expand-hist").addEventListener("click", async () => {
+      if (!detailEl.classList.contains("hidden")) {
+        detailEl.classList.add("hidden");
+        return;
+      }
+      try {
+        const d = await api(`/api/entries/${eid}`);
+        detailEl.innerHTML = `
+          <div class="divider"></div>
+          ${d.resolution_criteria ? `<p class="muted"><b>Criteria:</b> ${esc(d.resolution_criteria)}</p>` : ""}
+          ${d.review ? `<p class="muted"><b>Review:</b> resolution=<code>${esc(d.review.resolution || "—")}</code>, outcome=<code>${esc(d.review.subjective_outcome || "—")}</code>, PQ=<code>${d.review.process_quality ?? "—"}</code>, surprise=<code>${d.review.surprise_level ?? "—"}</code><br/>${esc(d.review.actual_result || "")}</p>` : ""}
+          ${d.confidence_updates.length ? `<div class="muted"><b>Updates:</b> ${d.confidence_updates.map((u) => `${Math.round(u.new_confidence * 100)}% (${esc(u.reason)})`).join(" → ")}</div>` : ""}
+          ${d.amendments.length ? `<div class="muted" style="margin-top:6px;"><b>Amendments:</b>${d.amendments.map((a) => `<div>• [${esc(a.target_field)}] ${esc(a.note)} <i>(${esc(a.reason)})</i></div>`).join("")}</div>` : ""}
+          ${d.learnings.length ? `<div class="muted" style="margin-top:6px;"><b>Learnings:</b>${d.learnings.map((l) => `<div>• ${esc(l.learning_text)}</div>`).join("")}</div>` : ""}
+          ${
+            d.review
+              ? `<div style="margin-top:10px;">
+                  <label>Add Learning</label>
+                  <input type="text" class="lrn-text" placeholder="What should future-you remember?" />
+                  <div class="row" style="margin-top:6px;">
+                    <button class="btn btn-sm btn-primary btn-add-lrn">Save Learning</button>
+                    <button class="btn btn-sm btn-promote">Promote to Principle</button>
+                  </div>
+                </div>`
+              : ""
+          }
+        `;
+        detailEl.classList.remove("hidden");
+
+        detailEl.querySelector(".btn-add-lrn")?.addEventListener("click", (e) =>
+          withBusy(e.currentTarget, async () => {
+            const text = detailEl.querySelector(".lrn-text").value;
+            await api(`/api/entries/${eid}/learnings`, {
+              method: "POST",
+              body: JSON.stringify({ learning_text: text }),
+            });
+            toast("Learning added");
+            detailEl.classList.add("hidden");
+          })
+        );
+        detailEl.querySelector(".btn-promote")?.addEventListener("click", (e) =>
+          withBusy(e.currentTarget, async () => {
+            const text = detailEl.querySelector(".lrn-text").value;
+            const p = await api("/api/principles", {
+              method: "POST",
+              body: JSON.stringify({ principle_text: text, domain: d.domain }),
+            });
+            await api(`/api/entries/${eid}/principles/${p.principle_id}`, { method: "POST" });
+            toast("Principle created & linked");
+          })
+        );
       } catch (err) {
         toast(err.message, true);
       }
@@ -523,29 +796,31 @@ async function renderDue() {
 // ---------------- HABITS ----------------
 
 async function renderHabits() {
-  const habits = await api("/api/entries?entry_type=habit");
   const today = todayISO();
+  const habits = await api(`/api/entries?entry_type=habit&today=${today}`);
 
   root.innerHTML = `
     <h1>Habits</h1>
-    <p class="subtitle">Implementation intentions (If–Then) tracked separately from one-shot Brier scores.</p>
+    <p class="subtitle">Implementation intentions (If–Then) tracked by calendar-day adherence &amp; streaks.</p>
     ${
       habits.length
         ? habits
             .map((h) => {
               const logs = h.habit_logs || [];
+              const st = h.habit_stats || { done_last_7: 0, done_last_30: 0, current_streak: 0 };
               const todayLog = logs.find((l) => l.log_date === today);
-              const doneCount = logs.filter((l) => l.completed === 1).length;
               return `
                 <div class="card" data-habit="${h.entry_id}">
                   <div class="row space-between">
                     <h2>${esc(h.statement)}</h2>
-                    <span class="badge habit">${doneCount}/${logs.length} recent</span>
+                    <span class="badge habit">🔥 ${st.current_streak}d streak · ${st.done_last_7}/7 · ${st.done_last_30}/30</span>
                   </div>
                   <p class="muted">If <b>${esc(h.cue_if || "—")}</b>, then <b>${esc(h.action_then || "—")}</b></p>
                   <div class="row" style="margin-top:10px;">
                     <button class="btn btn-sm ${todayLog?.completed === 1 ? "btn-ok" : ""} btn-done">Done Today</button>
                     <button class="btn btn-sm ${todayLog?.completed === 0 ? "btn-danger" : ""} btn-miss">Missed</button>
+                    <input type="date" class="backfill-date" value="${todayISO(-1)}" style="width:auto;min-height:36px;" />
+                    <button class="btn btn-sm btn-backfill">Log Past Day Done</button>
                   </div>
                 </div>`;
             })
@@ -556,22 +831,37 @@ async function renderHabits() {
 
   root.querySelectorAll(".card[data-habit]").forEach((card) => {
     const eid = Number(card.dataset.habit);
-    card.querySelector(".btn-done").addEventListener("click", async () => {
-      await api(`/api/entries/${eid}/habit-logs`, {
-        method: "POST",
-        body: JSON.stringify({ log_date: today, completed: true }),
-      });
-      toast("Logged done");
-      renderHabits();
-    });
-    card.querySelector(".btn-miss").addEventListener("click", async () => {
-      await api(`/api/entries/${eid}/habit-logs`, {
-        method: "POST",
-        body: JSON.stringify({ log_date: today, completed: false }),
-      });
-      toast("Logged miss");
-      renderHabits();
-    });
+    card.querySelector(".btn-done").addEventListener("click", (e) =>
+      withBusy(e.currentTarget, async () => {
+        await api(`/api/entries/${eid}/habit-logs`, {
+          method: "POST",
+          body: JSON.stringify({ log_date: today, completed: true }),
+        });
+        toast("Logged done");
+        renderHabits();
+      })
+    );
+    card.querySelector(".btn-miss").addEventListener("click", (e) =>
+      withBusy(e.currentTarget, async () => {
+        await api(`/api/entries/${eid}/habit-logs`, {
+          method: "POST",
+          body: JSON.stringify({ log_date: today, completed: false }),
+        });
+        toast("Logged miss");
+        renderHabits();
+      })
+    );
+    card.querySelector(".btn-backfill").addEventListener("click", (e) =>
+      withBusy(e.currentTarget, async () => {
+        const dt = card.querySelector(".backfill-date").value;
+        await api(`/api/entries/${eid}/habit-logs`, {
+          method: "POST",
+          body: JSON.stringify({ log_date: dt, completed: true }),
+        });
+        toast(`Logged ${dt}`);
+        renderHabits();
+      })
+    );
   });
 }
 
@@ -608,11 +898,15 @@ function renderCalibrationSvg(buckets) {
 }
 
 async function renderAnalytics() {
-  const data = await api("/api/analytics");
+  const qs = state.analyticsDomain ? `?domain=${encodeURIComponent(state.analyticsDomain)}` : "";
+  const data = await api(`/api/analytics${qs}`);
   const b = data.brier;
 
   root.innerHTML = `
-    <h1>Analytics</h1>
+    <div class="row space-between">
+      <h1>Analytics</h1>
+      <input type="text" id="a-domain" placeholder="Filter domain..." value="${esc(state.analyticsDomain)}" style="width:180px;min-height:38px;" />
+    </div>
     <p class="subtitle">Proper scoring rules (lower Brier score is better; random 50% baseline = 0.25).</p>
     <div class="metrics-grid">
       <div class="metric"><div class="val">${b.initial_brier ?? "—"}</div><div class="lbl">Initial Brier Score</div></div>
@@ -661,15 +955,24 @@ async function renderAnalytics() {
       </div>
     </div>
   `;
+
+  let t;
+  document.getElementById("a-domain").addEventListener("input", (e) => {
+    clearTimeout(t);
+    t = setTimeout(() => {
+      state.analyticsDomain = e.target.value.trim();
+      renderAnalytics();
+    }, 300);
+  });
 }
 
-// ---------------- PRINCIPLES & EXPORT ----------------
+// ---------------- PRINCIPLES, EXPORT & RESET ----------------
 
 async function renderPrinciples() {
   const principles = await api("/api/principles");
   root.innerHTML = `
-    <h1>Principles &amp; Data</h1>
-    <p class="subtitle">Reusable judgment rules. Export or back up your local SQLite database anytime.</p>
+    <h1>Rules &amp; Data</h1>
+    <p class="subtitle">Reusable judgment rules, local-first backups, export, and safe reset.</p>
 
     <div class="card">
       <h2>Add Principle</h2>
@@ -687,9 +990,15 @@ async function renderPrinciples() {
           ? principles
               .map(
                 (p) => `
-            <div style="padding:8px 0;border-bottom:1px solid var(--border);">
-              <b>${esc(p.principle_text)}</b>
-              <div class="muted">${p.domain ? esc(p.domain) + " · " : ""}Applied ${p.times_applied}x</div>
+            <div class="row space-between" style="padding:8px 0;border-bottom:1px solid var(--border);" data-pid="${p.principle_id}">
+              <div>
+                <b>${esc(p.principle_text)}</b>
+                <div class="muted">${p.domain ? esc(p.domain) + " · " : ""}Applied ${p.times_applied}x</div>
+              </div>
+              <div class="row">
+                <button class="btn btn-sm btn-edit-p">Edit</button>
+                <button class="btn btn-sm btn-danger btn-del-p">Delete</button>
+              </div>
             </div>`
               )
               .join("")
@@ -701,14 +1010,21 @@ async function renderPrinciples() {
       <h2>Local-First Backups &amp; Export</h2>
       <div class="row">
         <button class="btn btn-sm" id="btn-backup">Create SQLite Backup</button>
-        <a class="btn btn-sm" href="/api/export/markdown" download="judgment_archive.md">Download Markdown</a>
-        <a class="btn btn-sm" href="/api/export/json" download="judgment_archive.json">Download JSON</a>
+        <button class="btn btn-sm" id="btn-export-md">Download Markdown</button>
+        <button class="btn btn-sm" id="btn-export-json">Download JSON</button>
+        <button class="btn btn-sm" id="btn-clear-pin">Clear Saved PIN</button>
       </div>
+    </div>
+
+    <div class="card" style="border-color:var(--danger);">
+      <h2 style="color:var(--danger);">Reset All &amp; Start Fresh</h2>
+      <p class="muted">Automatically creates a permanent backup in <code>backups/app_reset_*.db</code>, then resets the active database to empty.</p>
+      <button class="btn btn-danger btn-sm" id="btn-reset-all">Reset All Data</button>
     </div>
   `;
 
-  document.getElementById("btn-add-principle").addEventListener("click", async () => {
-    try {
+  document.getElementById("btn-add-principle").addEventListener("click", (e) =>
+    withBusy(e.currentTarget, async () => {
       await api("/api/principles", {
         method: "POST",
         body: JSON.stringify({
@@ -718,15 +1034,69 @@ async function renderPrinciples() {
       });
       toast("Principle saved");
       renderPrinciples();
-    } catch (err) {
-      toast(err.message, true);
-    }
+    })
+  );
+
+  root.querySelectorAll("[data-pid]").forEach((row) => {
+    const pid = Number(row.dataset.pid);
+    row.querySelector(".btn-edit-p").addEventListener("click", (e) =>
+      withBusy(e.currentTarget, async () => {
+        const nextText = prompt("Edit principle text:");
+        if (!nextText) return;
+        await api(`/api/principles/${pid}`, {
+          method: "PATCH",
+          body: JSON.stringify({ principle_text: nextText }),
+        });
+        toast("Principle updated");
+        renderPrinciples();
+      })
+    );
+    row.querySelector(".btn-del-p").addEventListener("click", (e) =>
+      withBusy(e.currentTarget, async () => {
+        if (!confirm("Delete this principle?")) return;
+        await api(`/api/principles/${pid}`, { method: "DELETE" });
+        toast("Principle deleted");
+        renderPrinciples();
+      })
+    );
   });
 
-  document.getElementById("btn-backup").addEventListener("click", async () => {
-    const res = await api("/api/backup", { method: "POST" });
-    toast(res.backup_path ? "Backup created" : "No database yet");
+  document.getElementById("btn-backup").addEventListener("click", (e) =>
+    withBusy(e.currentTarget, async () => {
+      const res = await api("/api/backup", { method: "POST" });
+      toast(res.backup_path ? "Backup created" : "No database yet");
+    })
+  );
+
+  document.getElementById("btn-export-md").addEventListener("click", () =>
+    downloadExport("/api/export/markdown", "judgment_archive.md")
+  );
+  document.getElementById("btn-export-json").addEventListener("click", () =>
+    downloadExport("/api/export/json", "judgment_archive.json")
+  );
+  document.getElementById("btn-clear-pin").addEventListener("click", () => {
+    localStorage.removeItem("judgment_pin");
+    toast("Saved PIN cleared");
   });
+
+  document.getElementById("btn-reset-all").addEventListener("click", (e) =>
+    withBusy(e.currentTarget, async () => {
+      const confirmText = prompt('Type RESET to back up and wipe all entries:');
+      if (confirmText !== "RESET") {
+        toast("Reset cancelled");
+        return;
+      }
+      await api("/api/reset", {
+        method: "POST",
+        body: JSON.stringify({ confirm: "RESET" }),
+      });
+      state.activeDraftId = null;
+      localStorage.removeItem("judgment_active_draft_id");
+      localStorage.removeItem("judgment_form_draft");
+      toast("Backup saved & database reset");
+      setTab("think");
+    })
+  );
 }
 
 // ---------------- Boot ----------------

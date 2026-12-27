@@ -1,3 +1,4 @@
+import hmac
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -21,7 +22,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Judgment & Forecasting App",
-    version="0.2.0",
+    version="0.3.0",
     lifespan=lifespan,
 )
 
@@ -29,11 +30,15 @@ app = FastAPI(
 @app.middleware("http")
 async def optional_pin_middleware(request: Request, call_next):
     pin = get_lan_pin()
-    if pin and request.url.path.startswith("/api/") and request.url.path != "/api/health":
-        provided = request.headers.get("X-Judgment-Pin") or request.query_params.get("pin")
-        if provided != pin:
+    is_api = request.url.path.startswith("/api/")
+    if pin and is_api and request.url.path != "/api/health":
+        provided = request.headers.get("X-Judgment-Pin") or ""
+        if not hmac.compare_digest(provided, pin):
             return JSONResponse(status_code=401, content={"detail": "Invalid or missing PIN"})
-    return await call_next(request)
+    response = await call_next(request)
+    if is_api:
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 app.include_router(api_router)

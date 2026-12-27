@@ -22,13 +22,14 @@
       </div>
       <button class="nav-btn active" data-tab="think">Think / New</button>
       <button class="nav-btn" data-tab="due">Due &amp; Open</button>
+      <button class="nav-btn" data-tab="history">History</button>
       <button class="nav-btn" data-tab="habits">Habits</button>
       <button class="nav-btn" data-tab="analytics">Analytics</button>
-      <button class="nav-btn" data-tab="principles">Principles</button>
+      <button class="nav-btn" data-tab="principles">Rules &amp; Data</button>
       <div class="sidebar-footer">
         <div id="db-status">Local SQLite</div>
-        <a class="btn btn-sm" href="/api/export/markdown" download="judgment_archive.md">Export MD</a>
-        <a class="btn btn-sm" href="/api/export/json" download="judgment_archive.json">Export JSON</a>
+        <button class="btn btn-sm" id="side-export-md">Export MD</button>
+        <button class="btn btn-sm" id="side-export-json">Export JSON</button>
       </div>
     </aside>
 
@@ -38,6 +39,7 @@
   <nav class="bottom-nav">
     <button class="nav-btn active" data-tab="think"><span>Think</span></button>
     <button class="nav-btn" data-tab="due"><span>Due</span></button>
+    <button class="nav-btn" data-tab="history"><span>History</span></button>
     <button class="nav-btn" data-tab="habits"><span>Habits</span></button>
     <button class="nav-btn" data-tab="analytics"><span>Stats</span></button>
     <button class="nav-btn" data-tab="principles"><span>Rules</span></button>

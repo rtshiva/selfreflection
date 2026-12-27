@@ -1,3 +1,4 @@
+from datetime import date, timedelta
 from typing import Any
 
 from backend.db.repository import get_connection
@@ -20,15 +21,17 @@ def _fetch_scored_entries(domain: str | None = None) -> list[dict[str, Any]]:
                 e.domain,
                 e.statement,
                 e.initial_confidence,
+                e.status,
                 r.resolution,
                 r.subjective_outcome,
                 r.process_quality,
                 r.surprise_level,
+                r.reviewed_at,
                 (
                     SELECT cu.new_confidence
                     FROM confidence_updates cu
                     WHERE cu.entry_id = e.entry_id
-                    ORDER BY cu.update_id DESC
+                    ORDER BY cu.updated_at DESC, cu.update_id DESC
                     LIMIT 1
                 ) AS latest_updated_confidence
             FROM entries e
@@ -98,7 +101,10 @@ def calibration_buckets(domain: str | None = None) -> list[dict[str, Any]]:
             else float(r["initial_confidence"])
         )
         outcome = 1.0 if r["resolution"] == "true" else 0.0
-        bucket = min(100, int(round(f * 10)) * 10)
+        # Consistent 10% decile binning without Python banker's rounding
+        bucket = min(90, int(f * 10) * 10)
+        if f >= 0.9999:
+            bucket = 100
         buckets.setdefault(bucket, []).append(outcome)
 
     result = []
@@ -168,20 +174,54 @@ def anti_resulting_flags(domain: str | None = None) -> dict[str, list[dict[str, 
     }
 
 
-def bias_frequency() -> list[dict[str, Any]]:
+def bias_frequency(domain: str | None = None) -> list[dict[str, Any]]:
     conn = get_connection()
     try:
-        rows = conn.execute(
-            """
-            SELECT bias_type, COUNT(*) AS count
-            FROM bias_checks
-            GROUP BY bias_type
-            ORDER BY count DESC
-            """
-        ).fetchall()
+        if domain:
+            rows = conn.execute(
+                """
+                SELECT b.bias_type, COUNT(*) AS count
+                FROM bias_checks b
+                JOIN entries e ON e.entry_id = b.entry_id
+                WHERE e.domain = ?
+                GROUP BY b.bias_type
+                ORDER BY count DESC
+                """,
+                (domain,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT bias_type, COUNT(*) AS count
+                FROM bias_checks
+                GROUP BY bias_type
+                ORDER BY count DESC
+                """
+            ).fetchall()
         return [dict(r) for r in rows]
     finally:
         conn.close()
+
+
+def habit_stats(logs: list[dict[str, Any]], today_str: str | None = None) -> dict[str, Any]:
+    ref = date.fromisoformat(today_str) if today_str else date.today()
+    done_dates = {l["log_date"] for l in logs if l["completed"] == 1}
+    d7 = sum(1 for i in range(7) if (ref - timedelta(days=i)).isoformat() in done_dates)
+    d30 = sum(1 for i in range(30) if (ref - timedelta(days=i)).isoformat() in done_dates)
+
+    # Current streak ending today (or yesterday if today not yet logged)
+    streak = 0
+    cursor = ref if ref.isoformat() in done_dates else ref - timedelta(days=1)
+    while cursor.isoformat() in done_dates:
+        streak += 1
+        cursor -= timedelta(days=1)
+
+    return {
+        "done_last_7": d7,
+        "done_last_30": d30,
+        "current_streak": streak,
+        "total_logged": len(logs),
+    }
 
 
 def analytics_dashboard(domain: str | None = None) -> dict[str, Any]:
@@ -191,5 +231,5 @@ def analytics_dashboard(domain: str | None = None) -> dict[str, Any]:
         "calibration": calibration_buckets(domain),
         "overconfidence": overconfidence_cases(domain=domain),
         "anti_resulting": anti_resulting_flags(domain=domain),
-        "bias_frequency": bias_frequency(),
+        "bias_frequency": bias_frequency(domain=domain),
     }

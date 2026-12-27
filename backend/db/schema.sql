@@ -37,6 +37,16 @@ CREATE TABLE IF NOT EXISTS confidence_updates (
     FOREIGN KEY(entry_id) REFERENCES entries(entry_id)
 );
 
+CREATE TABLE IF NOT EXISTS amendments (
+    amendment_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entry_id INTEGER NOT NULL,
+    target_field TEXT NOT NULL,
+    note TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    amended_at TEXT NOT NULL,
+    FOREIGN KEY(entry_id) REFERENCES entries(entry_id)
+);
+
 CREATE TABLE IF NOT EXISTS assumptions (
     assumption_id INTEGER PRIMARY KEY AUTOINCREMENT,
     entry_id INTEGER NOT NULL,
@@ -123,18 +133,37 @@ CREATE TABLE IF NOT EXISTS llm_logs (
     FOREIGN KEY(entry_id) REFERENCES entries(entry_id)
 );
 
--- Enforce immutability of core commitment fields once locked.
-CREATE TRIGGER IF NOT EXISTS prevent_locked_entry_core_edit
+-- Enforce strict NULL-safe immutability of committed entries.
+DROP TRIGGER IF EXISTS prevent_locked_entry_core_edit;
+CREATE TRIGGER prevent_locked_entry_core_edit
 BEFORE UPDATE ON entries
 WHEN OLD.is_locked = 1 AND (
-    NEW.statement != OLD.statement OR
-    COALESCE(NEW.resolution_criteria, '') != COALESCE(OLD.resolution_criteria, '') OR
-    COALESCE(NEW.base_rate, -1) != COALESCE(OLD.base_rate, -1) OR
-    COALESCE(NEW.initial_confidence, -1) != COALESCE(OLD.initial_confidence, -1) OR
-    NEW.created_at != OLD.created_at OR
-    NEW.entry_type != OLD.entry_type OR
-    NEW.is_locked = 0
+    NEW.statement IS NOT OLD.statement OR
+    NEW.resolution_criteria IS NOT OLD.resolution_criteria OR
+    NEW.base_rate IS NOT OLD.base_rate OR
+    NEW.initial_confidence IS NOT OLD.initial_confidence OR
+    NEW.premortem_text IS NOT OLD.premortem_text OR
+    NEW.falsification_trigger IS NOT OLD.falsification_trigger OR
+    NEW.cue_if IS NOT OLD.cue_if OR
+    NEW.action_then IS NOT OLD.action_then OR
+    NEW.review_date IS NOT OLD.review_date OR
+    NEW.domain IS NOT OLD.domain OR
+    NEW.committed_at IS NOT OLD.committed_at OR
+    NEW.created_at IS NOT OLD.created_at OR
+    NEW.entry_type IS NOT OLD.entry_type OR
+    NEW.is_locked = 0 OR
+    (OLD.status = 'reviewed' AND NEW.status IN ('draft', 'open')) OR
+    (OLD.status = 'open' AND NEW.status = 'draft')
 )
 BEGIN
     SELECT RAISE(ABORT, 'Cannot modify immutable fields of a locked entry');
+END;
+
+-- Prevent hard deletion of locked/committed entries.
+DROP TRIGGER IF EXISTS prevent_locked_entry_delete;
+CREATE TRIGGER prevent_locked_entry_delete
+BEFORE DELETE ON entries
+WHEN OLD.is_locked = 1
+BEGIN
+    SELECT RAISE(ABORT, 'Cannot delete a locked entry; archive it instead');
 END;

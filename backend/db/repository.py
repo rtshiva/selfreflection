@@ -1,5 +1,5 @@
-import shutil
 import sqlite3
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -7,6 +7,7 @@ from typing import Any
 from backend.config import get_backup_dir, get_db_path
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+CURRENT_SCHEMA_VERSION = 2
 
 
 def utc_now_iso() -> str:
@@ -19,43 +20,82 @@ def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
     conn = sqlite3.connect(str(path), timeout=10.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
-    conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute("PRAGMA busy_timeout = 10000;")
     return conn
 
 
 def init_db(db_path: Path | None = None) -> Path:
     path = db_path or get_db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    # If upgrading an existing DB from an older schema version, take a permanent pre-migration backup.
+    if path.exists() and path.stat().st_size > 0:
+        conn_check = get_connection(path)
+        try:
+            current_ver = conn_check.execute("PRAGMA user_version").fetchone()[0]
+        finally:
+            conn_check.close()
+        if 0 < current_ver < CURRENT_SCHEMA_VERSION:
+            backup_db(path, prefix=f"app_pre_v{CURRENT_SCHEMA_VERSION}", prune=False)
+
     schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
     conn = get_connection(path)
     try:
+        conn.execute("PRAGMA journal_mode = WAL;")
         conn.executescript(schema_sql)
+        conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION};")
         conn.commit()
     finally:
         conn.close()
     return path
 
 
-def backup_db(db_path: Path | None = None, backup_dir: Path | None = None) -> Path | None:
+def backup_db(
+    db_path: Path | None = None,
+    backup_dir: Path | None = None,
+    prefix: str = "app",
+    prune: bool = True,
+) -> Path | None:
     path = db_path or get_db_path()
     if not path.exists():
         return None
     target_dir = backup_dir or get_backup_dir()
     target_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    dest = target_dir / f"app_{stamp}.db"
-    # Use SQLite online backup API so WAL state is captured consistently
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
+    unique = uuid.uuid4().hex[:6]
+    dest = target_dir / f"{prefix}_{stamp}_{unique}.db"
+    tmp_dest = target_dir / f".{prefix}_{stamp}_{unique}.tmp"
+
     src = sqlite3.connect(str(path))
-    dst = sqlite3.connect(str(dest))
+    dst = sqlite3.connect(str(tmp_dest))
     try:
         src.backup(dst)
     finally:
         dst.close()
         src.close()
-    # Keep only the 20 most recent backups
-    backups = sorted(target_dir.glob("app_*.db"))
-    for old in backups[:-20]:
-        old.unlink(missing_ok=True)
+    tmp_dest.replace(dest)
+
+    # Only prune routine `app_*.db` backups; never prune `app_pre_v*` or `app_reset_*`.
+    if prune and prefix == "app":
+        routine = sorted(
+            p for p in target_dir.glob("app_*.db")
+            if not p.name.startswith("app_pre_v") and not p.name.startswith("app_reset_")
+        )
+        for old in routine[:-20]:
+            old.unlink(missing_ok=True)
     return dest
+
+
+def reset_database(db_path: Path | None = None, backup_dir: Path | None = None) -> Path | None:
+    """Safely back up the existing DB to a non-pruned snapshot, remove it, and initialize fresh."""
+    path = db_path or get_db_path()
+    backup_path = backup_db(path, backup_dir=backup_dir, prefix="app_reset", prune=False)
+    for suffix in ("", "-wal", "-shm"):
+        candidate = Path(f"{path}{suffix}")
+        if candidate.exists():
+            candidate.unlink()
+    init_db(path)
+    return backup_path
 
 
 def _row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -118,23 +158,59 @@ def list_entries(
     status: str | None = None,
     entry_type: str | None = None,
     domain: str | None = None,
+    search: str | None = None,
 ) -> list[dict[str, Any]]:
     clauses: list[str] = []
     params: list[Any] = []
     if status:
-        clauses.append("status = ?")
+        clauses.append("e.status = ?")
         params.append(status)
     if entry_type:
-        clauses.append("entry_type = ?")
+        clauses.append("e.entry_type = ?")
         params.append(entry_type)
     if domain:
-        clauses.append("domain = ?")
+        clauses.append("e.domain = ?")
         params.append(domain)
+    if search:
+        clauses.append("(e.statement LIKE ? OR COALESCE(e.resolution_criteria, '') LIKE ? OR COALESCE(e.domain, '') LIKE ?)")
+        like = f"%{search}%"
+        params.extend([like, like, like])
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    order = (
+        "ORDER BY CASE WHEN e.review_date IS NULL THEN 1 ELSE 0 END, e.review_date ASC, e.entry_id DESC"
+        if status == "open"
+        else "ORDER BY e.created_at DESC, e.entry_id DESC"
+    )
     conn = get_connection()
     try:
         rows = conn.execute(
-            f"SELECT * FROM entries {where} ORDER BY created_at DESC, entry_id DESC",
+            f"""
+            SELECT
+                e.*,
+                COALESCE(
+                    (
+                        SELECT cu.new_confidence
+                        FROM confidence_updates cu
+                        WHERE cu.entry_id = e.entry_id
+                        ORDER BY cu.updated_at DESC, cu.update_id DESC
+                        LIMIT 1
+                    ),
+                    e.initial_confidence
+                ) AS latest_confidence,
+                (
+                    SELECT COUNT(*)
+                    FROM confidence_updates cu
+                    WHERE cu.entry_id = e.entry_id
+                ) AS update_count,
+                (
+                    SELECT COUNT(*)
+                    FROM amendments a
+                    WHERE a.entry_id = e.entry_id
+                ) AS amendment_count
+            FROM entries e
+            {where}
+            {order}
+            """,
             params,
         ).fetchall()
         return [dict(r) for r in rows]
@@ -161,6 +237,32 @@ def update_draft_entry(entry_id: int, fields: dict[str, Any]) -> None:
         conn.close()
 
 
+def delete_draft_entry(entry_id: int) -> bool:
+    """Explicitly remove a draft entry and its child rows in a single transaction."""
+    conn = get_connection()
+    try:
+        for table in (
+            "thought_messages",
+            "assumptions",
+            "reasons",
+            "bias_checks",
+            "principle_links",
+            "habit_logs",
+            "confidence_updates",
+            "amendments",
+            "learnings",
+        ):
+            conn.execute(f"DELETE FROM {table} WHERE entry_id = ?", (entry_id,))
+        cur = conn.execute(
+            "DELETE FROM entries WHERE entry_id = ? AND is_locked = 0",
+            (entry_id,),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
 def commit_entry(entry_id: int) -> None:
     now = utc_now_iso()
     conn = get_connection()
@@ -169,7 +271,7 @@ def commit_entry(entry_id: int) -> None:
             """
             UPDATE entries
             SET status = 'open', is_locked = 1, committed_at = ?
-            WHERE entry_id = ?
+            WHERE entry_id = ? AND is_locked = 0
             """,
             (now, entry_id),
         )
@@ -178,14 +280,44 @@ def commit_entry(entry_id: int) -> None:
         conn.close()
 
 
-def mark_entry_reviewed(entry_id: int) -> None:
+def set_entry_status(entry_id: int, status: str) -> None:
     conn = get_connection()
     try:
         conn.execute(
-            "UPDATE entries SET status = 'reviewed' WHERE entry_id = ?",
-            (entry_id,),
+            "UPDATE entries SET status = ? WHERE entry_id = ?",
+            (status, entry_id),
         )
         conn.commit()
+    finally:
+        conn.close()
+
+
+# ---------------- Amendments ----------------
+
+def add_amendment(entry_id: int, target_field: str, note: str, reason: str) -> int:
+    conn = get_connection()
+    try:
+        cur = conn.execute(
+            """
+            INSERT INTO amendments (entry_id, target_field, note, reason, amended_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (entry_id, target_field, note, reason, utc_now_iso()),
+        )
+        conn.commit()
+        return int(cur.lastrowid)
+    finally:
+        conn.close()
+
+
+def get_amendments(entry_id: int) -> list[dict[str, Any]]:
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM amendments WHERE entry_id = ? ORDER BY amendment_id ASC",
+            (entry_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
     finally:
         conn.close()
 
@@ -201,6 +333,18 @@ def add_thought_message(entry_id: int, role: str, text: str) -> int:
         )
         conn.commit()
         return int(cur.lastrowid)
+    finally:
+        conn.close()
+
+
+def get_thought_message(message_id: int) -> dict[str, Any] | None:
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT * FROM thought_messages WHERE message_id = ?",
+            (message_id,),
+        ).fetchone()
+        return _row_to_dict(row)
     finally:
         conn.close()
 
@@ -276,7 +420,7 @@ def get_confidence_updates(entry_id: int) -> list[dict[str, Any]]:
     conn = get_connection()
     try:
         rows = conn.execute(
-            "SELECT * FROM confidence_updates WHERE entry_id = ? ORDER BY update_id ASC",
+            "SELECT * FROM confidence_updates WHERE entry_id = ? ORDER BY updated_at ASC, update_id ASC",
             (entry_id,),
         ).fetchall()
         return [dict(r) for r in rows]
@@ -415,18 +559,19 @@ def get_review(entry_id: int) -> dict[str, Any] | None:
 def upsert_habit_log(entry_id: int, log_date: str, completed: int, note: str | None = None) -> int:
     conn = get_connection()
     try:
-        cur = conn.execute(
+        row = conn.execute(
             """
             INSERT INTO habit_logs (entry_id, log_date, completed, note)
             VALUES (?, ?, ?, ?)
             ON CONFLICT(entry_id, log_date) DO UPDATE SET
                 completed = excluded.completed,
                 note = excluded.note
+            RETURNING habit_log_id
             """,
             (entry_id, log_date, completed, note),
-        )
+        ).fetchone()
         conn.commit()
-        return int(cur.lastrowid)
+        return int(row[0])
     finally:
         conn.close()
 
@@ -479,6 +624,50 @@ def create_principle(text: str, domain: str | None = None) -> int:
         )
         conn.commit()
         return int(cur.lastrowid)
+    finally:
+        conn.close()
+
+
+def get_principle(principle_id: int) -> dict[str, Any] | None:
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT * FROM principles WHERE principle_id = ?",
+            (principle_id,),
+        ).fetchone()
+        return _row_to_dict(row)
+    finally:
+        conn.close()
+
+
+def update_principle(principle_id: int, text: str | None = None, domain: str | None = None) -> bool:
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT * FROM principles WHERE principle_id = ?",
+            (principle_id,),
+        ).fetchone()
+        if not row:
+            return False
+        new_text = text if text is not None else row["principle_text"]
+        new_domain = domain if domain is not None else row["domain"]
+        conn.execute(
+            "UPDATE principles SET principle_text = ?, domain = ? WHERE principle_id = ?",
+            (new_text, new_domain, principle_id),
+        )
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def delete_principle(principle_id: int) -> bool:
+    conn = get_connection()
+    try:
+        conn.execute("DELETE FROM principle_links WHERE principle_id = ?", (principle_id,))
+        cur = conn.execute("DELETE FROM principles WHERE principle_id = ?", (principle_id,))
+        conn.commit()
+        return cur.rowcount > 0
     finally:
         conn.close()
 
@@ -546,6 +735,7 @@ def export_all_data() -> dict[str, Any]:
                 **e,
                 "thought_messages": get_thought_messages(eid),
                 "confidence_updates": get_confidence_updates(eid),
+                "amendments": get_amendments(eid),
                 "assumptions": get_assumptions(eid),
                 "reasons": get_reasons(eid),
                 "bias_checks": get_bias_checks(eid),
@@ -556,6 +746,7 @@ def export_all_data() -> dict[str, Any]:
             }
         )
     return {
+        "schema_version": CURRENT_SCHEMA_VERSION,
         "exported_at": utc_now_iso(),
         "db_path": str(get_db_path()),
         "entries": enriched,
