@@ -1,5 +1,5 @@
 export const state = {
-  tab: "think",
+  tab: "today",
   meta: null,
   activeDraftId: Number(localStorage.getItem("judgment_active_draft_id")) || null,
   historyStatus: "reviewed",

@@ -814,3 +814,38 @@ kbd {
 }
 
 .pulse-warn { animation: pulseWarn 0.85s ease; }
+
+/* Today Home Screen */
+.quick-capture {
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+}
+.quick-capture:hover {
+  box-shadow: var(--shadow-lift);
+  border-color: var(--accent);
+}
+.quick-capture-prompt {
+  font-family: var(--font-serif);
+  font-size: 19px;
+  color: var(--muted);
+}
+.today-due-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+.today-habit-item {
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+.pulse-card {
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+}
+.pulse-card:hover {
+  box-shadow: var(--shadow-lift);
+  border-color: var(--accent);
+}

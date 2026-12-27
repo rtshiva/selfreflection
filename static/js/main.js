@@ -6,12 +6,14 @@ import { renderHabits } from "./views/habits.js";
 import { renderHistory } from "./views/history.js";
 import { renderPrinciples } from "./views/principles.js";
 import { renderThink } from "./views/think.js";
+import { renderToday } from "./views/today.js";
 
 const root = document.getElementById("view-root");
 
 async function render() {
   try {
-    if (state.tab === "think") await renderThink(root);
+    if (state.tab === "today") await renderToday(root);
+    else if (state.tab === "think") await renderThink(root);
     else if (state.tab === "due") await renderDue(root);
     else if (state.tab === "history") await renderHistory(root);
     else if (state.tab === "habits") await renderHabits(root);
