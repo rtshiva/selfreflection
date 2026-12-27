@@ -89,7 +89,7 @@ export async function renderToday(root) {
                   <div style="font-weight:600;font-size:14.5px;">${esc(e.statement)}</div>
                   <div class="muted num">${e.entry_type} · due ${esc(e.review_date)} · confidence hidden until review</div>
                 </div>
-                <button type="button" class="btn btn-primary btn-sm btn-go-review">Blind Review &rarr;</button>
+                <button type="button" class="btn btn-primary btn-sm btn-go-review" data-eid="${e.entry_id}">Blind Review &rarr;</button>
               </div>`
               )
               .join("")}
@@ -121,7 +121,7 @@ export async function renderToday(root) {
                   <div style="font-weight:600;font-size:14px;">${esc(s.statement)}</div>
                   <div class="muted num">${s.progress_pct}% elapsed · due ${esc(s.review_date)}</div>
                 </div>
-                <button type="button" class="btn btn-sm btn-go-review">Update</button>
+                <button type="button" class="btn btn-sm btn-go-review" data-eid="${s.entry_id}">Update</button>
               </div>`
               )
               .join("")}
@@ -198,12 +198,17 @@ export async function renderToday(root) {
   `;
 
   const qInput = document.getElementById("quick-inline-input");
+  let savingQuick = false;
   const saveQuickDraft = async (btn) => {
     const text = qInput.value.trim();
-    if (!text) return;
-    const run = async () => {
+    if (!text || savingQuick) return;
+    savingQuick = true;
+    qInput.disabled = true;
+    if (btn) btn.disabled = true;
+    try {
       const created = await api("/api/entries", {
         method: "POST",
+        queueOffline: true,
         body: JSON.stringify({
           entry_type: "prediction",
           statement: text,
@@ -211,15 +216,24 @@ export async function renderToday(root) {
           commit_now: false,
         }),
       });
+      if (created?.queued) {
+        qInput.value = "";
+        return;
+      }
       state.activeDraftId = created.entry_id;
       localStorage.setItem("judgment_active_draft_id", String(created.entry_id));
       localStorage.removeItem("judgment_form_draft");
       toast(`Draft #${created.entry_id} saved`);
       qInput.value = "";
       setTab("think");
-    };
-    if (btn) await withBusy(btn, run);
-    else try { await run(); } catch (err) { toast(err.message, true); }
+    } catch (err) {
+      toast(err.message || "Failed to save draft", true);
+    } finally {
+      savingQuick = false;
+      const cur = document.getElementById("quick-inline-input");
+      if (cur) cur.disabled = false;
+      if (btn) btn.disabled = false;
+    }
   };
   document.getElementById("quick-inline-save").addEventListener("click", (e) => saveQuickDraft(e.currentTarget));
   qInput.addEventListener("keydown", (e) => {
@@ -252,21 +266,37 @@ export async function renderToday(root) {
   document.getElementById("today-go-due")?.addEventListener("click", () => setTab("due"));
   document.getElementById("today-go-due-stale")?.addEventListener("click", () => setTab("due"));
   document.getElementById("today-go-habits")?.addEventListener("click", () => setTab("habits"));
-  document.getElementById("today-go-analytics")?.addEventListener("click", () => setTab("analytics"));
-  root.querySelectorAll(".btn-go-review").forEach((b) => b.addEventListener("click", () => setTab("due")));
+  const pulseCard = document.getElementById("today-go-analytics");
+  pulseCard?.addEventListener("click", () => setTab("analytics"));
+  pulseCard?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      setTab("analytics");
+    }
+  });
+  root.querySelectorAll(".btn-go-review").forEach((b) =>
+    b.addEventListener("click", () => {
+      if (b.dataset.eid) state.focusEntryId = Number(b.dataset.eid);
+      setTab("due");
+    })
+  );
 
   root.querySelectorAll(".today-habit-item").forEach((item) => {
     const eid = Number(item.dataset.habit);
     item.querySelectorAll(".day-pill").forEach((pill) => {
       pill.addEventListener("click", (e) =>
         withBusy(e.currentTarget, async () => {
+          const savedText = qInput?.value || "";
           const next = nextStatus(pill.dataset.cur);
           await api(`/api/entries/${eid}/habit-logs`, {
             method: "POST",
+            queueOffline: true,
             body: JSON.stringify({ log_date: pill.dataset.date, status: next }),
           });
           toast(`${pill.dataset.date}: ${next}`);
-          renderToday(root);
+          await renderToday(root);
+          const nextInput = document.getElementById("quick-inline-input");
+          if (nextInput && savedText) nextInput.value = savedText;
         })
       );
     });

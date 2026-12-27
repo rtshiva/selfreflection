@@ -55,7 +55,10 @@ export async function renderHabits(root) {
                 <div class="card" data-habit="${h.entry_id}">
                   <div class="row space-between">
                     <div class="entry-title" style="margin:0;">${esc(h.statement)}</div>
-                    <span class="badge habit num">${st.current_streak}d streak · ${st.done_last_7}/${denom7}${st.skipped_last_7 ? ` (${st.skipped_last_7} skip)` : ""}</span>
+                    <div class="row">
+                      <span class="badge habit num">${st.current_streak}d streak · ${st.done_last_7}/${denom7}${st.skipped_last_7 ? ` (${st.skipped_last_7} skip)` : ""}</span>
+                      <button type="button" class="btn btn-sm btn-danger btn-retire-habit" title="Archive habit">Retire</button>
+                    </div>
                   </div>
                   <p class="muted" style="margin:6px 0 0;">If <b>${esc(h.cue_if || "—")}</b>, then <b>${esc(h.action_then || "—")}</b></p>
                   ${
@@ -122,11 +125,24 @@ export async function renderHabits(root) {
         })
       );
     });
+    card.querySelector(".btn-retire-habit")?.addEventListener("click", (e) =>
+      withBusy(e.currentTarget, async () => {
+        const reason = prompt("Reason for retiring this habit (optional):");
+        if (reason === null) return;
+        await api(`/api/entries/${eid}/archive`, {
+          method: "POST",
+          body: JSON.stringify({ reason: reason.trim() || null }),
+        });
+        toast("Habit retired to History → Archived");
+        renderHabits(root);
+      })
+    );
     card.querySelectorAll("[data-miss-reason]").forEach((btn) => {
       btn.addEventListener("click", (e) =>
         withBusy(e.currentTarget, async () => {
           await api(`/api/entries/${eid}/habit-logs`, {
             method: "POST",
+            queueOffline: true,
             body: JSON.stringify({ log_date: today, status: "missed", miss_reason: btn.dataset.missReason }),
           });
           toast("Miss reason logged");

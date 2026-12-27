@@ -1,5 +1,5 @@
 import { api, withBusy } from "../api.js";
-import { emptyStateHtml, esc, setTab, toast, todayISO } from "../ui.js";
+import { emptyStateHtml, esc, setTab, state, toast, todayISO } from "../ui.js";
 
 const CLOCK_ICON = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>`;
 
@@ -243,24 +243,40 @@ export async function renderDue(root) {
       withBusy(e.currentTarget, async () => {
         const pqRaw = card.querySelector(".rev-pq").value;
         const surpRaw = card.querySelector(".rev-surp").value;
+        const pq = pqRaw === "" ? null : Number(pqRaw);
+        const surp = surpRaw === "" ? null : Number(surpRaw);
+        if (pq !== null && (!Number.isInteger(pq) || pq < 1 || pq > 5)) {
+          toast("Process Quality must be an integer 1–5", true);
+          return;
+        }
+        if (surp !== null && (!Number.isInteger(surp) || surp < 1 || surp > 5)) {
+          toast("Surprise Level must be an integer 1–5", true);
+          return;
+        }
         const lrnText = card.querySelector(".rev-learning").value.trim();
         await api(`/api/entries/${eid}/review`, {
           method: "POST",
           body: JSON.stringify({
             resolution: card.querySelector(".rev-res").value || null,
             subjective_outcome: card.querySelector(".rev-out").value || null,
-            process_quality: pqRaw === "" ? null : Number(pqRaw),
-            surprise_level: surpRaw === "" ? null : Number(surpRaw),
+            process_quality: pq,
+            surprise_level: surp,
             premortem_hit: card.querySelector(".rev-pm-hit")?.value || null,
             error_category: card.querySelector(".rev-err-cat")?.value || null,
             actual_result: card.querySelector(".rev-actual").value || null,
           }),
         });
         if (lrnText) {
-          await api(`/api/entries/${eid}/learnings`, {
-            method: "POST",
-            body: JSON.stringify({ learning_text: lrnText }),
-          });
+          try {
+            await api(`/api/entries/${eid}/learnings`, {
+              method: "POST",
+              body: JSON.stringify({ learning_text: lrnText }),
+            });
+          } catch (lrnErr) {
+            toast(`Review saved, but learning failed: ${lrnErr.message}`, true);
+            renderDue(root);
+            return;
+          }
         }
         toast("Review saved");
         renderDue(root);
@@ -279,4 +295,14 @@ export async function renderDue(root) {
       })
     );
   });
+
+  // Honor deep-link from Today (scroll & auto-open Review section)
+  if (state.focusEntryId) {
+    const targetCard = root.querySelector(`.card[data-entry="${state.focusEntryId}"]`);
+    state.focusEntryId = null;
+    if (targetCard) {
+      targetCard.querySelector(".rev-details")?.setAttribute("open", "");
+      targetCard.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }
 }

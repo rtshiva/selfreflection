@@ -114,8 +114,8 @@ export async function renderAnalytics(root) {
         : emptyStateHtml(
             CHART_ICON,
             "No scored predictions yet",
-            "Review a binary prediction (True / False) to plot your Brier gauge and calibration curve.",
-            "Go to Due & Open",
+            "Capture and review a binary prediction (True / False) to plot your Brier gauge and calibration curve.",
+            "Capture a prediction",
             "empty-go-due"
           )
     }
@@ -251,7 +251,7 @@ export async function renderAnalytics(root) {
     </div>
   `;
 
-  document.getElementById("empty-go-due")?.addEventListener("click", () => setTab("due"));
+  document.getElementById("empty-go-due")?.addEventListener("click", () => setTab("think"));
   document.getElementById("a-domain").addEventListener("change", (e) => {
     state.analyticsDomain = e.target.value;
     renderAnalytics(root);

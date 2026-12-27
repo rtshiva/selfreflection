@@ -2,6 +2,7 @@ export const state = {
   tab: "today",
   meta: null,
   activeDraftId: Number(localStorage.getItem("judgment_active_draft_id")) || null,
+  focusEntryId: null,
   historyStatus: "reviewed",
   historySearch: "",
   analyticsDomain: "",
@@ -45,11 +46,15 @@ export function triggerRender() {
   return renderCallback();
 }
 
-export function setTab(tab) {
+export function setTab(tab, updateHash = true) {
   state.tab = tab;
+  if (updateHash && window.location.hash !== `#${tab}`) {
+    window.location.hash = `#${tab}`;
+  }
   document.querySelectorAll(".nav-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === tab);
   });
+  window.scrollTo(0, 0);
   return renderCallback();
 }
 

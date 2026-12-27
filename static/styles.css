@@ -256,6 +256,20 @@ html, body {
     width: 21px;
     height: 21px;
   }
+  /* Prevent iOS Safari auto-zoom on inputs < 16px */
+  input[type="text"],
+  input[type="date"],
+  input[type="number"],
+  input[type="password"],
+  textarea,
+  select,
+  .chip-date,
+  .chip-input {
+    font-size: 16px !important;
+  }
+  kbd {
+    display: none;
+  }
 }
 
 /* Typography */
@@ -818,7 +832,10 @@ kbd {
   font-weight: 600;
   z-index: 100;
   box-shadow: var(--shadow-lift);
-  white-space: nowrap;
+  max-width: calc(100vw - 32px);
+  white-space: normal;
+  text-align: center;
+  line-height: 1.35;
 }
 
 .hidden { display: none !important; }

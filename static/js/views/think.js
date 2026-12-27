@@ -223,8 +223,8 @@ export async function renderThink(root) {
         <div class="field-group">
           <label style="margin:0 0 6px;">Is this decision reversible?</label>
           <div class="chip-row" id="rev-chips">
-            <button type="button" class="chip ${activeDraft?.is_reversible === 1 ? "active" : ""}" data-rev="1">Reversible (2-way door)</button>
-            <button type="button" class="chip ${activeDraft?.is_reversible === 0 ? "active" : ""}" data-rev="0">Irreversible (1-way door)</button>
+            <button type="button" class="chip ${(activeDraft?.is_reversible ?? draftBuf.is_reversible) === 1 ? "active" : ""}" data-rev="1">Reversible (2-way door)</button>
+            <button type="button" class="chip ${(activeDraft?.is_reversible ?? draftBuf.is_reversible) === 0 ? "active" : ""}" data-rev="0">Irreversible (1-way door)</button>
           </div>
           <input type="hidden" id="f-reversible" value="${activeDraft?.is_reversible ?? draftBuf.is_reversible ?? ""}" />
         </div>
@@ -426,7 +426,10 @@ export async function renderThink(root) {
   fermiMode?.addEventListener("change", computeFermi);
   fermiVals?.addEventListener("input", computeFermi);
   document.getElementById("btn-fermi-apply")?.addEventListener("click", () => {
-    if (fermiComputed == null) return;
+    if (fermiComputed == null) {
+      toast("Enter comma-separated percentages (0–100)", true);
+      return;
+    }
     confEl.value = String(fermiComputed);
     confEl.dataset.set = "1";
     syncConfChips();
@@ -683,11 +686,35 @@ export async function renderThink(root) {
   }
 
   function saveLocalBuffer() {
-    if (!activeDraft) {
-      localStorage.setItem("judgment_form_draft", JSON.stringify(collectPayload()));
+    if (activeDraft) return;
+    // Merge into existing buffer so switching to Habit doesn't wipe Prediction/Decision fields
+    let prev = {};
+    try {
+      prev = JSON.parse(localStorage.getItem("judgment_form_draft") || "{}");
+      if (!prev || typeof prev !== "object") prev = {};
+    } catch {
+      prev = {};
     }
+    const cur = collectPayload();
+    const merged = { ...prev, entry_type: cur.entry_type, domain: cur.domain, statement: cur.statement };
+    if (cur.entry_type === "habit") {
+      merged.cue_if = cur.cue_if;
+      merged.action_then = cur.action_then;
+    } else {
+      merged.resolution_criteria = cur.resolution_criteria;
+      merged.base_rate = cur.base_rate;
+      merged.initial_confidence = cur.initial_confidence;
+      merged.premortem_text = cur.premortem_text;
+      merged.falsification_trigger = cur.falsification_trigger;
+      merged.review_date = cur.review_date;
+      if (cur.entry_type === "decision") {
+        merged.options_considered = cur.options_considered;
+        merged.is_reversible = cur.is_reversible;
+      }
+    }
+    localStorage.setItem("judgment_form_draft", JSON.stringify(merged));
   }
-  ["f-statement", "f-resolution", "f-premortem", "f-falsify", "f-cue", "f-action"].forEach((id) => {
+  ["f-statement", "f-resolution", "f-premortem", "f-falsify", "f-cue", "f-action", "f-options"].forEach((id) => {
     document.getElementById(id)?.addEventListener("input", saveLocalBuffer);
   });
 
@@ -766,6 +793,16 @@ export async function renderThink(root) {
   document.getElementById("btn-commit").addEventListener("click", (e) =>
     withBusy(e.currentTarget, async () => {
       const payload = collectPayload();
+      if (payload.entry_type === "habit") {
+        if (!payload.cue_if || !payload.action_then) {
+          const target = !payload.cue_if ? document.getElementById("f-cue") : document.getElementById("f-action");
+          target?.focus();
+          target?.classList.add("pulse-warn");
+          setTimeout(() => target?.classList.remove("pulse-warn"), 900);
+          toast("Fill both 'If (Cue)' and 'Then (Action)' for a habit", true);
+          return;
+        }
+      }
       if (!payload.statement) {
         stmtEl.focus();
         stmtEl.classList.add("pulse-warn");
@@ -826,6 +863,8 @@ export async function renderThink(root) {
             e.stopPropagation();
             await api(`/api/messages/${e.target.dataset.del}`, { method: "DELETE" });
           } else {
+            // Do not flip speaker when the user is highlighting text to copy
+            if (window.getSelection()?.toString()) return;
             await api(`/api/messages/${el.dataset.mid}/toggle`, { method: "POST" });
           }
           await refreshChatOnly();
@@ -840,6 +879,11 @@ export async function renderThink(root) {
     if (!activeDraft) return;
     const fresh = await api(`/api/entries/${activeDraft.entry_id}`);
     activeDraft.thought_messages = fresh.thought_messages;
+    const sumEl = scratchDetails.querySelector(":scope > summary");
+    if (sumEl) {
+      const n = activeDraft.thought_messages.length;
+      sumEl.textContent = `Think it through first (Self / Critic Scratchpad${n ? ` · ${n}` : ""})`;
+    }
     chatBox.innerHTML = activeDraft.thought_messages.length
       ? activeDraft.thought_messages
           .map(
@@ -906,9 +950,13 @@ export async function renderThink(root) {
       if (tpl.statement) stmtEl.value = tpl.statement;
       if (tpl.resolution_criteria) {
         document.getElementById("f-resolution").value = tpl.resolution_criteria;
+        rigorDetails.open = true;
+        state.rigorOpen = true;
+        runCriteriaLint();
       }
       if (tpl.confidence != null) {
         confEl.value = tpl.confidence;
+        confEl.dataset.set = "1";
         syncConfChips();
       }
       if (tpl.days) {
@@ -931,6 +979,7 @@ export async function renderThink(root) {
 
   document.getElementById("btn-ask-llm-critic").addEventListener("click", (e) =>
     withBusy(e.currentTarget, async () => {
+      const hadDraft = Boolean(activeDraft);
       const eid = await ensureDraftId("Untitled thought");
       const res = await api(`/api/entries/${eid}/critic-suggest`, { method: "POST" });
       const s = res.suggestion;
@@ -947,7 +996,8 @@ export async function renderThink(root) {
       });
       state.scratchpadOpen = true;
       toast(`Critic replied (${res.model})`);
-      await refreshChatOnly();
+      if (hadDraft) await refreshChatOnly();
+      else await renderThink(root);
     })
   );
 

@@ -62,13 +62,15 @@ export async function renderHistory(root) {
     }
   `;
 
+  let st;
   document.getElementById("h-status").addEventListener("change", (e) => {
+    clearTimeout(st);
     state.historyStatus = e.target.value;
     renderHistory(root);
   });
-  let st;
   document.getElementById("h-search").addEventListener("input", (e) => {
-    const pos = e.target.selectionStart;
+    const start = e.target.selectionStart;
+    const end = e.target.selectionEnd;
     clearTimeout(st);
     st = setTimeout(async () => {
       state.historySearch = e.target.value;
@@ -76,7 +78,7 @@ export async function renderHistory(root) {
       const next = document.getElementById("h-search");
       if (next) {
         next.focus();
-        try { next.setSelectionRange(pos, pos); } catch {}
+        try { next.setSelectionRange(start, end); } catch {}
       }
     }, 250);
   });
@@ -123,6 +125,9 @@ export async function renderHistory(root) {
                 body: JSON.stringify({ principle_text: lrn.learning_text, domain: d.domain }),
               });
               await api(`/api/entries/${eid}/principles/${p.principle_id}`, { method: "POST" });
+              btn.textContent = "Promoted";
+              btn.dataset.promoted = "1";
+              btn.disabled = true;
               toast("Learning promoted to principle");
             })
           );
@@ -137,6 +142,7 @@ export async function renderHistory(root) {
             });
             toast("Learning added");
             detailEl.classList.add("hidden");
+            card.querySelector(".btn-expand-hist").click();
           })
         );
         detailEl.querySelector(".btn-promote")?.addEventListener("click", (e) =>
@@ -153,6 +159,7 @@ export async function renderHistory(root) {
             await api(`/api/entries/${eid}/principles/${p.principle_id}`, { method: "POST" });
             toast("Learning saved & promoted");
             detailEl.classList.add("hidden");
+            card.querySelector(".btn-expand-hist").click();
           })
         );
       })

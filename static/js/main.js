@@ -63,6 +63,12 @@ document.addEventListener("keydown", (e) => {
 });
 
 window.addEventListener("online", syncPendingOffline);
+window.addEventListener("hashchange", () => {
+  const hashTab = window.location.hash.replace("#", "");
+  if (["today", "think", "due", "history", "habits", "analytics", "principles"].includes(hashTab) && hashTab !== state.tab) {
+    setTab(hashTab, false);
+  }
+});
 
 (async function boot() {
   applyTheme(localStorage.getItem("judgment_theme"));

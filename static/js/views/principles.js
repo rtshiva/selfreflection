@@ -62,11 +62,16 @@ export async function renderPrinciples(root) {
 
   document.getElementById("btn-add-principle").addEventListener("click", (e) =>
     withBusy(e.currentTarget, async () => {
+      const text = document.getElementById("p-text").value.trim();
+      if (!text) {
+        toast("Enter a principle first", true);
+        return;
+      }
       await api("/api/principles", {
         method: "POST",
         body: JSON.stringify({
-          principle_text: document.getElementById("p-text").value,
-          domain: document.getElementById("p-domain").value || null,
+          principle_text: text,
+          domain: document.getElementById("p-domain").value.trim() || null,
         }),
       });
       toast("Principle saved");
@@ -146,8 +151,13 @@ export async function renderPrinciples(root) {
         body: JSON.stringify({ confirm: "RESET" }),
       });
       state.activeDraftId = null;
+      state.focusEntryId = null;
       state.rigorOpen = false;
       state.scratchpadOpen = false;
+      state.analyticsDomain = "";
+      state.historyStatus = "reviewed";
+      state.historySearch = "";
+      state.criticPromptIdx = 0;
       localStorage.removeItem("judgment_active_draft_id");
       localStorage.removeItem("judgment_form_draft");
       toast("Backup saved & database reset");
