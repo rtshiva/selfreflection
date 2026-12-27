@@ -33,6 +33,7 @@ from backend.core.lifecycle import (
     update_principle_safe,
 )
 from backend.db import repository
+from backend.llm.critic import request_critic_suggestion
 
 router = APIRouter(prefix="/api")
 
@@ -429,3 +430,24 @@ def reset_all(payload: ResetPayload) -> dict[str, Any]:
         return reset_all_safe(payload.confirm)
     except ValueError as exc:
         _handle_err(exc)
+
+
+@router.post("/import/json")
+def import_json(payload: dict[str, Any]) -> dict[str, int]:
+    try:
+        return repository.import_all_data(payload)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Import failed: {exc}") from exc
+
+
+@router.post("/entries/{entry_id}/critic-suggest")
+def critic_suggest(entry_id: int) -> dict[str, Any]:
+    entry = repository.get_entry(entry_id)
+    if not entry:
+        raise HTTPException(status_code=404, detail="Entry not found")
+    try:
+        return request_critic_suggestion(entry)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc

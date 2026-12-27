@@ -45,6 +45,10 @@ export async function renderPrinciples(root) {
         <button class="btn btn-sm" id="btn-backup">Create SQLite Backup</button>
         <button class="btn btn-sm" id="btn-export-md">Download Markdown</button>
         <button class="btn btn-sm" id="btn-export-json">Download JSON</button>
+        <label class="btn btn-sm" style="margin:0;">
+          Import JSON
+          <input type="file" id="inp-import-json" accept="application/json" style="display:none;" />
+        </label>
         <button class="btn btn-sm" id="btn-clear-pin">Clear Saved PIN</button>
       </div>
     </div>
@@ -107,6 +111,19 @@ export async function renderPrinciples(root) {
   document.getElementById("btn-export-json").addEventListener("click", () =>
     downloadExport("/api/export/json", "judgment_archive.json")
   );
+  document.getElementById("inp-import-json").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const res = await api("/api/import/json", { method: "POST", body: JSON.stringify(parsed) });
+      toast(`Imported ${res.entries_imported} entries & ${res.principles_imported} rules`);
+      renderPrinciples(root);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
   document.getElementById("btn-clear-pin").addEventListener("click", () => {
     localStorage.removeItem("judgment_pin");
     toast("Saved PIN cleared");

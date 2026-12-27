@@ -752,3 +752,116 @@ def export_all_data() -> dict[str, Any]:
         "entries": enriched,
         "principles": get_principles(),
     }
+
+
+def import_all_data(payload: dict[str, Any]) -> dict[str, int]:
+    """Import a JSON archive produced by export_all_data(), creating a pre-import backup first."""
+    backup_db(prefix="app_pre_import", prune=False)
+    conn = get_connection()
+    stats = {"entries_imported": 0, "principles_imported": 0}
+    principle_map: dict[int, int] = {}
+    try:
+        for p in payload.get("principles", []):
+            cur = conn.execute(
+                """
+                INSERT INTO principles (principle_text, domain, created_at, times_applied)
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    p["principle_text"],
+                    p.get("domain"),
+                    p.get("created_at") or utc_now_iso(),
+                    p.get("times_applied", 0),
+                ),
+            )
+            if p.get("principle_id") is not None:
+                principle_map[int(p["principle_id"])] = int(cur.lastrowid)
+            stats["principles_imported"] += 1
+
+        for e in payload.get("entries", []):
+            cur = conn.execute(
+                """
+                INSERT INTO entries (
+                    entry_type, domain, statement, resolution_criteria,
+                    base_rate, initial_confidence, premortem_text,
+                    falsification_trigger, cue_if, action_then,
+                    created_at, committed_at, review_date, status, is_locked
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    e["entry_type"], e.get("domain"), e["statement"], e.get("resolution_criteria"),
+                    e.get("base_rate"), e.get("initial_confidence"), e.get("premortem_text"),
+                    e.get("falsification_trigger"), e.get("cue_if"), e.get("action_then"),
+                    e.get("created_at") or utc_now_iso(), e.get("committed_at"), e.get("review_date"),
+                    e.get("status", "draft"), int(e.get("is_locked", 0)),
+                ),
+            )
+            new_eid = int(cur.lastrowid)
+            stats["entries_imported"] += 1
+
+            for m in e.get("thought_messages", []):
+                conn.execute(
+                    "INSERT INTO thought_messages (entry_id, role, text, created_at) VALUES (?, ?, ?, ?)",
+                    (new_eid, m["role"], m["text"], m.get("created_at") or utc_now_iso()),
+                )
+            for u in e.get("confidence_updates", []):
+                conn.execute(
+                    "INSERT INTO confidence_updates (entry_id, new_confidence, reason, updated_at) VALUES (?, ?, ?, ?)",
+                    (new_eid, u["new_confidence"], u["reason"], u.get("updated_at") or utc_now_iso()),
+                )
+            for a in e.get("amendments", []):
+                conn.execute(
+                    "INSERT INTO amendments (entry_id, target_field, note, reason, amended_at) VALUES (?, ?, ?, ?, ?)",
+                    (new_eid, a["target_field"], a["note"], a["reason"], a.get("amended_at") or utc_now_iso()),
+                )
+            for asm in e.get("assumptions", []):
+                conn.execute(
+                    "INSERT INTO assumptions (entry_id, assumption_text, confidence) VALUES (?, ?, ?)",
+                    (new_eid, asm["assumption_text"], asm.get("confidence")),
+                )
+            for rsn in e.get("reasons", []):
+                conn.execute(
+                    "INSERT INTO reasons (entry_id, reason_text, weight) VALUES (?, ?, ?)",
+                    (new_eid, rsn["reason_text"], rsn.get("weight")),
+                )
+            for bc in e.get("bias_checks", []):
+                conn.execute(
+                    "INSERT INTO bias_checks (entry_id, bias_type, question, user_response, note) VALUES (?, ?, ?, ?, ?)",
+                    (new_eid, bc["bias_type"], bc["question"], bc["user_response"], bc.get("note")),
+                )
+            rev = e.get("review")
+            if rev:
+                conn.execute(
+                    """
+                    INSERT INTO reviews (
+                        entry_id, resolution, subjective_outcome, process_quality,
+                        actual_result, surprise_level, reviewed_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        new_eid, rev.get("resolution"), rev.get("subjective_outcome"),
+                        rev.get("process_quality"), rev.get("actual_result"),
+                        rev.get("surprise_level"), rev.get("reviewed_at") or utc_now_iso(),
+                    ),
+                )
+            for hl in e.get("habit_logs", []):
+                conn.execute(
+                    "INSERT OR IGNORE INTO habit_logs (entry_id, log_date, completed, note) VALUES (?, ?, ?, ?)",
+                    (new_eid, hl["log_date"], int(hl["completed"]), hl.get("note")),
+                )
+            for lrn in e.get("learnings", []):
+                conn.execute(
+                    "INSERT INTO learnings (entry_id, learning_text, category, created_at) VALUES (?, ?, ?, ?)",
+                    (new_eid, lrn["learning_text"], lrn.get("category"), lrn.get("created_at") or utc_now_iso()),
+                )
+            for lp in e.get("principles", []):
+                old_pid = lp.get("principle_id")
+                if old_pid is not None and int(old_pid) in principle_map:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO principle_links (entry_id, principle_id) VALUES (?, ?)",
+                        (new_eid, principle_map[int(old_pid)]),
+                    )
+        conn.commit()
+    finally:
+        conn.close()
+    return stats
