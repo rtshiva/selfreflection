@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field, field_validator
 
-from backend.analytics.queries import analytics_dashboard, habit_stats
+from backend.analytics.queries import analytics_dashboard, calibration_assist, habit_stats
 from backend.config import get_db_path
 from backend.core.bias_engine import PREMORTEM_PROMPT, get_default_bias_questions
 from backend.core.lifecycle import (
@@ -432,6 +432,15 @@ def link_principle(entry_id: int, principle_id: int) -> dict[str, bool]:
 @router.get("/analytics")
 def get_analytics(domain: Optional[str] = Query(default=None)) -> dict[str, Any]:
     return analytics_dashboard(domain=domain)
+
+
+@router.get("/analytics/assist")
+def get_calibration_assist(
+    entry_type: str = Query(default="prediction", pattern="^(prediction|decision|habit)$"),
+    domain: Optional[str] = Query(default=None),
+    confidence: Optional[float] = Query(default=None, ge=0.0, le=1.0),
+) -> dict[str, Any]:
+    return calibration_assist(entry_type=entry_type, domain=domain, confidence=confidence)
 
 
 @router.get("/export/json")

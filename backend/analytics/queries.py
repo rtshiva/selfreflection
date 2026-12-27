@@ -224,6 +224,145 @@ def habit_stats(logs: list[dict[str, Any]], today_str: str | None = None) -> dic
     }
 
 
+def calibration_assist(
+    entry_type: str = "prediction",
+    domain: str | None = None,
+    confidence: float | None = None,
+    min_samples: int = 3,
+) -> dict[str, Any]:
+    """
+    Lightweight, transparent, sample-size-aware statistical nudges based on the
+    user's own resolved history (reference-class forecasting + calibration feedback).
+    Never mutates or overrides user input.
+    """
+    clean_domain = domain.strip() if domain else None
+    domain_rows = [
+        r for r in _fetch_scored_entries(clean_domain)
+        if r["resolution"] in ("true", "false") and r["initial_confidence"] is not None
+    ] if clean_domain else []
+    overall_rows = [
+        r for r in _fetch_scored_entries(None)
+        if r["resolution"] in ("true", "false") and r["initial_confidence"] is not None
+    ]
+
+    # Prefer domain reference class when it has enough samples; otherwise fall back to overall.
+    if clean_domain and len(domain_rows) >= min_samples:
+        ref_rows = domain_rows
+        ref_scope = clean_domain
+    else:
+        ref_rows = overall_rows
+        ref_scope = "overall"
+
+    ref_n = len(ref_rows)
+    if ref_n < min_samples:
+        return {
+            "sufficient_data": False,
+            "scope": ref_scope,
+            "sample_count": ref_n,
+            "min_samples": min_samples,
+            "historical_base_rate": None,
+            "band_match": None,
+            "nudges": [],
+        }
+
+    def _effective_conf(row: dict[str, Any]) -> float:
+        return float(
+            row["latest_updated_confidence"]
+            if row["latest_updated_confidence"] is not None
+            else row["initial_confidence"]
+        )
+
+    true_count = sum(1 for r in ref_rows if r["resolution"] == "true")
+    hist_base_rate = round(true_count / ref_n, 2)
+    avg_conf = round(sum(_effective_conf(r) for r in ref_rows) / ref_n, 2)
+    overall_gap = round(avg_conf - hist_base_rate, 2)
+
+    nudges: list[dict[str, Any]] = []
+    nudges.append(
+        {
+            "kind": "base_rate",
+            "message": f"Historical hit rate ({ref_scope}): {true_count}/{ref_n} ({round(hist_base_rate * 100)}%) resolved true.",
+            "suggested_base_rate": hist_base_rate,
+        }
+    )
+
+    band_match = None
+    if confidence is not None:
+        # Compare against historical predictions within +/- 12% of the selected confidence
+        band_rows = [r for r in ref_rows if abs(_effective_conf(r) - confidence) <= 0.12]
+        if len(band_rows) >= min_samples:
+            band_true = sum(1 for r in band_rows if r["resolution"] == "true")
+            band_rate = round(band_true / len(band_rows), 2)
+            band_gap = round(confidence - band_rate, 2)
+            band_match = {
+                "sample_count": len(band_rows),
+                "true_count": band_true,
+                "actual_rate": band_rate,
+                "gap": band_gap,
+            }
+            if abs(band_gap) >= 0.12:
+                direction = "overconfident" if band_gap > 0 else "underconfident"
+                nudges.append(
+                    {
+                        "kind": "calibration_band",
+                        "message": (
+                            f"When you picked ~{round(confidence * 100)}% before, "
+                            f"{band_true}/{len(band_rows)} ({round(band_rate * 100)}%) resolved true — "
+                            f"slightly {direction} by {abs(round(band_gap * 100))} pts."
+                        ),
+                        "suggested_confidence": band_rate,
+                    }
+                )
+        elif abs(overall_gap) >= 0.12:
+            direction = "overconfident" if overall_gap > 0 else "underconfident"
+            nudges.append(
+                {
+                    "kind": "overall_bias",
+                    "message": (
+                        f"Overall trend ({ref_scope}): average confidence {round(avg_conf * 100)}% vs. "
+                        f"{round(hist_base_rate * 100)}% actual ({direction} by {abs(round(overall_gap * 100))} pts)."
+                    ),
+                    "suggested_confidence": None,
+                }
+            )
+
+        if abs(confidence - hist_base_rate) >= 0.25:
+            rel = "above" if confidence > hist_base_rate else "below"
+            nudges.append(
+                {
+                    "kind": "outside_view_gap",
+                    "message": (
+                        f"Your {round(confidence * 100)}% estimate is {abs(round((confidence - hist_base_rate) * 100))} pts "
+                        f"{rel} your {ref_scope} base rate — note what specific evidence justifies this jump."
+                    ),
+                    "suggested_confidence": None,
+                }
+            )
+
+    # Check high-confidence misses in reference class
+    hc_misses = [r for r in ref_rows if _effective_conf(r) >= 0.7 and r["resolution"] == "false"]
+    if hc_misses:
+        nudges.append(
+            {
+                "kind": "high_conf_misses",
+                "message": f"You have {len(hc_misses)} past high-confidence (>=70%) miss(es) in {ref_scope}. Consider a quick premortem.",
+                "suggested_confidence": None,
+            }
+        )
+
+    return {
+        "sufficient_data": True,
+        "scope": ref_scope,
+        "sample_count": ref_n,
+        "min_samples": min_samples,
+        "historical_base_rate": hist_base_rate,
+        "avg_confidence": avg_conf,
+        "overall_gap": overall_gap,
+        "band_match": band_match,
+        "nudges": nudges,
+    }
+
+
 def analytics_dashboard(domain: str | None = None) -> dict[str, Any]:
     return {
         "domain": domain,

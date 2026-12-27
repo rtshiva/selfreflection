@@ -159,6 +159,7 @@ export async function renderThink(root) {
             ).join("")}
           </div>
           <input type="range" id="f-conf" min="0" max="1" step="0.01" value="${currentConf}" />
+          <div id="calibration-assist" class="assist-strip hidden"></div>
         </div>
 
         <div class="field-group">
@@ -350,6 +351,7 @@ export async function renderThink(root) {
     root.querySelectorAll("#conf-chips .chip").forEach((c) => {
       c.classList.toggle("active", Math.round(Number(c.dataset.conf) * 100) === pct);
     });
+    scheduleAssistRefresh();
   };
   confEl.addEventListener("input", () => {
     syncConfChips();
@@ -362,6 +364,75 @@ export async function renderThink(root) {
       saveLocalBuffer();
     });
   });
+
+  // Live statistical calibration nudges (read-only, strictly assistive)
+  let assistTimer;
+  const assistEl = document.getElementById("calibration-assist");
+  const refreshAssist = async () => {
+    if (!assistEl || typeEl.value === "habit") {
+      assistEl?.classList.add("hidden");
+      return;
+    }
+    try {
+      const qs = new URLSearchParams({
+        entry_type: typeEl.value,
+        confidence: String(confEl.value),
+      });
+      if (domainEl.value.trim()) qs.set("domain", domainEl.value.trim());
+      const info = await api(`/api/analytics/assist?${qs.toString()}`);
+      if (!info.sufficient_data) {
+        assistEl.innerHTML = `<span class="muted">Calibration nudges unlock after ${info.min_samples} scored predictions (${info.sample_count}/${info.min_samples} so far).</span>`;
+        assistEl.classList.remove("hidden");
+        return;
+      }
+      assistEl.innerHTML = `
+        <div class="assist-title">Your Calibration Evidence <span class="muted num">(${esc(info.scope)}, n=${info.sample_count})</span></div>
+        ${info.nudges
+          .map(
+            (n) => `
+          <div class="assist-row">
+            <span>${esc(n.message)}</span>
+            ${
+              n.suggested_base_rate != null
+                ? `<button type="button" class="chip assist-apply-base" data-val="${n.suggested_base_rate}">Use ${Math.round(n.suggested_base_rate * 100)}% base rate</button>`
+                : ""
+            }
+            ${
+              n.suggested_confidence != null
+                ? `<button type="button" class="chip assist-apply-conf" data-val="${n.suggested_confidence}">Try ${Math.round(n.suggested_confidence * 100)}%</button>`
+                : ""
+            }
+          </div>`
+          )
+          .join("")}
+      `;
+      assistEl.classList.remove("hidden");
+      assistEl.querySelectorAll(".assist-apply-base").forEach((b) => {
+        b.addEventListener("click", () => {
+          baseEl.value = b.dataset.val;
+          document.getElementById("base-val").textContent = `${Math.round(Number(b.dataset.val) * 100)}%`;
+          rigorDetails.open = true;
+          state.rigorOpen = true;
+          saveLocalBuffer();
+          toast(`Base rate set to ${Math.round(Number(b.dataset.val) * 100)}%`);
+        });
+      });
+      assistEl.querySelectorAll(".assist-apply-conf").forEach((b) => {
+        b.addEventListener("click", () => {
+          confEl.value = b.dataset.val;
+          syncConfChips();
+          saveLocalBuffer();
+        });
+      });
+    } catch {
+      assistEl.classList.add("hidden");
+    }
+  };
+  const scheduleAssistRefresh = () => {
+    clearTimeout(assistTimer);
+    assistTimer = setTimeout(refreshAssist, 220);
+  };
+  scheduleAssistRefresh();
 
   baseEl.addEventListener("input", () => {
     document.getElementById("base-val").textContent = `${Math.round(Number(baseEl.value) * 100)}%`;
@@ -400,6 +471,7 @@ export async function renderThink(root) {
   domainEl.addEventListener("input", () => {
     syncDomainChips();
     saveLocalBuffer();
+    scheduleAssistRefresh();
   });
   root.querySelectorAll("#domain-chips .chip").forEach((chip) => {
     chip.addEventListener("click", () => {
@@ -407,6 +479,7 @@ export async function renderThink(root) {
       domainEl.value = next;
       syncDomainChips();
       saveLocalBuffer();
+      scheduleAssistRefresh();
     });
   });
 

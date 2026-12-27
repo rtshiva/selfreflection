@@ -849,3 +849,37 @@ kbd {
   box-shadow: var(--shadow-lift);
   border-color: var(--accent);
 }
+
+/* Statistical Calibration Assist Strip */
+.assist-strip {
+  margin-top: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(42, 111, 116, 0.2);
+  font-size: 13px;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.assist-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+}
+.assist-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.assist-row .chip {
+  min-height: 28px;
+  padding: 3px 10px;
+  font-size: 12px;
+  background: var(--surface);
+}
