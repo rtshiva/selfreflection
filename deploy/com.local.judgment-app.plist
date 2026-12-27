@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.local.judgment-app</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/ABSOLUTE/PATH/TO/judgment_app/.venv/bin/python</string>
+    <string>/ABSOLUTE/PATH/TO/judgment_app/run.py</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/ABSOLUTE/PATH/TO/judgment_app</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>JUDGMENT_HOST</key>
+    <string>0.0.0.0</string>
+    <key>JUDGMENT_PORT</key>
+    <string>8000</string>
+    <!-- Optional: uncomment to protect LAN access with a PIN -->
+    <!-- <key>JUDGMENT_PIN</key><string>change-me</string> -->
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/tmp/judgment-app.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/judgment-app.err.log</string>
+</dict>
+</plist>

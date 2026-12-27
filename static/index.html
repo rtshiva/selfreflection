@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Judgment" />
+  <title>Judgment &amp; Forecasting</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/static/icons/icon.svg" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <img src="/static/icons/icon.svg" alt="logo" />
+        <span>Judgment</span>
+      </div>
+      <button class="nav-btn active" data-tab="think">Think / New</button>
+      <button class="nav-btn" data-tab="due">Due &amp; Open</button>
+      <button class="nav-btn" data-tab="habits">Habits</button>
+      <button class="nav-btn" data-tab="analytics">Analytics</button>
+      <button class="nav-btn" data-tab="principles">Principles</button>
+      <div class="sidebar-footer">
+        <div id="db-status">Local SQLite</div>
+        <a class="btn btn-sm" href="/api/export/markdown" download="judgment_archive.md">Export MD</a>
+        <a class="btn btn-sm" href="/api/export/json" download="judgment_archive.json">Export JSON</a>
+      </div>
+    </aside>
+
+    <main class="main-content" id="view-root"></main>
+  </div>
+
+  <nav class="bottom-nav">
+    <button class="nav-btn active" data-tab="think"><span>Think</span></button>
+    <button class="nav-btn" data-tab="due"><span>Due</span></button>
+    <button class="nav-btn" data-tab="habits"><span>Habits</span></button>
+    <button class="nav-btn" data-tab="analytics"><span>Stats</span></button>
+    <button class="nav-btn" data-tab="principles"><span>Rules</span></button>
+  </nav>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
