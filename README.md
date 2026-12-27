@@ -2,6 +2,8 @@
 
 Local-first Personal Judgment & Forecasting System (`FastAPI` + `SQLite` + responsive Apple-Journal-style PWA) built to run natively on **Windows** and **macOS (Apple Silicon M4)** and accessed smoothly from **iOS devices**.
 
+A practical guide to daily/weekly usage, blind reviews, calibration metrics, and shortcuts is in [HOW_TO_USE.md](HOW_TO_USE.md).
+
 ## Quick Start
 
 ### One-Click Launchers
