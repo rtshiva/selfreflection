@@ -3,9 +3,10 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#0f172a" />
+  <meta name="theme-color" content="#f6f5f1" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0c0f14" media="(prefers-color-scheme: dark)" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Judgment" />
   <title>Judgment &amp; Forecasting</title>
   <link rel="manifest" href="/manifest.webmanifest" />
@@ -14,22 +15,53 @@
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
+  <header class="mobile-topbar">
+    <div class="row" style="gap:8px;">
+      <img src="/static/icons/icon.svg" alt="logo" style="width:24px;height:24px;border-radius:6px;" />
+      <strong style="font-size:15px;letter-spacing:-0.015em;">Judgment</strong>
+    </div>
+    <button type="button" class="btn-icon theme-toggle" aria-label="Toggle theme" title="Toggle theme"></button>
+  </header>
+
   <div class="app-shell">
     <aside class="sidebar">
       <div class="brand">
         <img src="/static/icons/icon.svg" alt="logo" />
         <span>Judgment</span>
       </div>
-      <button class="nav-btn active" data-tab="think">Think / New</button>
-      <button class="nav-btn" data-tab="due">Due &amp; Open</button>
-      <button class="nav-btn" data-tab="history">History</button>
-      <button class="nav-btn" data-tab="habits">Habits</button>
-      <button class="nav-btn" data-tab="analytics">Analytics</button>
-      <button class="nav-btn" data-tab="principles">Rules &amp; Data</button>
+      <button class="nav-btn active" data-tab="think">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+        <span>Think</span>
+      </button>
+      <button class="nav-btn" data-tab="due">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        <span>Due &amp; Open</span>
+      </button>
+      <button class="nav-btn" data-tab="history">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>
+        <span>History</span>
+      </button>
+      <button class="nav-btn" data-tab="habits">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3c.5 3.5 3 5.5 3 9a3 3 0 1 1-6 0c0-1.5.5-3 1.5-4.5"/><path d="M12 21a7 7 0 0 0 7-7c0-4-3-7-7-11-4 4-7 7-7 11a7 7 0 0 0 7 7Z"/></svg>
+        <span>Habits</span>
+      </button>
+      <button class="nav-btn" data-tab="analytics">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3 19h18"/><path d="M5 15l4-4 4 3 6-7"/></svg>
+        <span>Analytics</span>
+      </button>
+      <button class="nav-btn" data-tab="principles">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2Z"/></svg>
+        <span>Rules &amp; Data</span>
+      </button>
       <div class="sidebar-footer">
-        <div id="db-status">Local SQLite</div>
-        <button class="btn btn-sm" id="side-export-md">Export MD</button>
-        <button class="btn btn-sm" id="side-export-json">Export JSON</button>
+        <div class="row space-between">
+          <span id="db-status" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Local SQLite</span>
+          <button type="button" class="btn-icon theme-toggle" aria-label="Toggle theme" title="Toggle theme"></button>
+        </div>
+        <div class="row" style="gap:6px;">
+          <button class="btn btn-sm" id="side-export-md" style="flex:1;">MD</button>
+          <button class="btn btn-sm" id="side-export-json" style="flex:1;">JSON</button>
+        </div>
       </div>
     </aside>
 
@@ -37,12 +69,30 @@
   </div>
 
   <nav class="bottom-nav">
-    <button class="nav-btn active" data-tab="think"><span>Think</span></button>
-    <button class="nav-btn" data-tab="due"><span>Due</span></button>
-    <button class="nav-btn" data-tab="history"><span>History</span></button>
-    <button class="nav-btn" data-tab="habits"><span>Habits</span></button>
-    <button class="nav-btn" data-tab="analytics"><span>Stats</span></button>
-    <button class="nav-btn" data-tab="principles"><span>Rules</span></button>
+    <button class="nav-btn active" data-tab="think">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+      <span>Think</span>
+    </button>
+    <button class="nav-btn" data-tab="due">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+      <span>Due</span>
+    </button>
+    <button class="nav-btn" data-tab="history">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>
+      <span>History</span>
+    </button>
+    <button class="nav-btn" data-tab="habits">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21a7 7 0 0 0 7-7c0-4-3-7-7-11-4 4-7 7-7 11a7 7 0 0 0 7 7Z"/></svg>
+      <span>Habits</span>
+    </button>
+    <button class="nav-btn" data-tab="analytics">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3 19h18"/><path d="M5 15l4-4 4 3 6-7"/></svg>
+      <span>Stats</span>
+    </button>
+    <button class="nav-btn" data-tab="principles">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2Z"/></svg>
+      <span>Rules</span>
+    </button>
   </nav>
 
   <div id="toast" class="toast hidden"></div>

@@ -1,5 +1,7 @@
 import { api, withBusy } from "../api.js";
-import { esc, state, toast } from "../ui.js";
+import { emptyStateHtml, esc, state, toast } from "../ui.js";
+
+const ARCHIVE_ICON = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>`;
 
 export async function renderHistory(root) {
   const qs = new URLSearchParams({ status: state.historyStatus });
@@ -40,8 +42,8 @@ export async function renderHistory(root) {
               </div>
               <span class="muted">#${e.entry_id}</span>
             </div>
-            <h2 style="margin-top:8px;">${esc(e.statement)}</h2>
-            <p class="muted">
+            <div class="entry-title">${esc(e.statement)}</div>
+            <p class="muted num">
               Initial: ${e.initial_confidence != null ? Math.round(e.initial_confidence * 100) + "%" : "—"}
               ${e.update_count ? ` &rarr; Latest: ${Math.round(e.latest_confidence * 100)}%` : ""}
             </p>
@@ -50,7 +52,13 @@ export async function renderHistory(root) {
           </div>`
             )
             .join("")
-        : `<div class="card muted">No ${esc(state.historyStatus)} entries found.</div>`
+        : emptyStateHtml(
+            ARCHIVE_ICON,
+            `No ${state.historyStatus} entries yet`,
+            state.historyStatus === "reviewed"
+              ? "Once you review an open prediction or decision, it appears here with learnings."
+              : "Archived entries are safely preserved here without losing your audit trail."
+          )
     }
   `;
 

@@ -217,7 +217,7 @@ export async function renderThink(root) {
       <summary>Think it through first (Self / Critic Scratchpad${activeDraft?.thought_messages?.length ? ` · ${activeDraft.thought_messages.length}` : ""})</summary>
       <div class="disclosure-body">
         <div class="row space-between" style="margin-bottom:8px;">
-          <span class="muted">Enter = <b>Self</b> · Ctrl+Enter = <b>Critic</b> · Tap bubble to flip</span>
+          <span class="muted"><kbd>Enter</kbd> Self · <kbd>Ctrl+Enter</kbd> Critic · Tap bubble to flip</span>
           <button type="button" class="btn btn-sm" id="btn-critic-prompt">Drop Critic Prompt</button>
         </div>
         <div class="chat-box" id="chat-box">

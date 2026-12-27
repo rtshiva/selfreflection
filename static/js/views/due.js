@@ -1,5 +1,7 @@
 import { api, withBusy } from "../api.js";
-import { esc, toast, todayISO } from "../ui.js";
+import { emptyStateHtml, esc, setTab, toast, todayISO } from "../ui.js";
+
+const CLOCK_ICON = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>`;
 
 export async function renderDue(root) {
   const open = await api("/api/entries?status=open");
@@ -8,7 +10,7 @@ export async function renderDue(root) {
 
   root.innerHTML = `
     <h1>Due &amp; Open</h1>
-    <p class="subtitle">Sorted by earliest review date. Core commitments are locked—append updates, amendments, or submit your final review.</p>
+    <p class="subtitle">Core commitments stay locked. Append updates, amendments, or submit your review.</p>
     ${
       items.length
         ? items
@@ -20,12 +22,12 @@ export async function renderDue(root) {
               <div class="row">
                 <span class="badge ${e.entry_type}">${e.entry_type}</span>
                 <span class="badge locked">locked</span>
-                ${overdue ? `<span class="badge" style="color:var(--danger);border-color:var(--danger);">DUE</span>` : ""}
+                ${overdue ? `<span class="badge due">DUE</span>` : ""}
                 ${e.domain ? `<span class="badge">${esc(e.domain)}</span>` : ""}
               </div>
-              <span class="muted">Review: ${esc(e.review_date || "—")}</span>
+              <span class="muted num">Review ${esc(e.review_date || "—")}</span>
             </div>
-            <h2 style="margin-top:10px;">${esc(e.statement)}</h2>
+            <div class="entry-title">${esc(e.statement)}</div>
             ${e.resolution_criteria ? `<p class="muted"><b>Criteria:</b> ${esc(e.resolution_criteria)}</p>` : ""}
             <p class="muted">
               <b>Initial:</b> ${e.initial_confidence != null ? Math.round(e.initial_confidence * 100) + "%" : "—"}
@@ -116,9 +118,17 @@ export async function renderDue(root) {
           </div>`;
             })
             .join("")
-        : `<div class="card muted">No open predictions or decisions. Start one in Think / New.</div>`
+        : emptyStateHtml(
+            CLOCK_ICON,
+            "All caught up",
+            "You have no open predictions or decisions waiting for review.",
+            "Capture first thought",
+            "empty-go-think"
+          )
     }
   `;
+
+  document.getElementById("empty-go-think")?.addEventListener("click", () => setTab("think"));
 
   root.querySelectorAll(".card[data-entry]").forEach((card) => {
     const eid = Number(card.dataset.entry);

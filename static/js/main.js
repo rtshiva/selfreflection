@@ -1,5 +1,5 @@
 import { api, downloadExport } from "./api.js";
-import { registerRenderer, setTab, state, toast } from "./ui.js";
+import { applyTheme, registerRenderer, setTab, state, toast, toggleTheme } from "./ui.js";
 import { renderAnalytics } from "./views/analytics.js";
 import { renderDue } from "./views/due.js";
 import { renderHabits } from "./views/habits.js";
@@ -17,6 +17,9 @@ async function render() {
     else if (state.tab === "habits") await renderHabits(root);
     else if (state.tab === "analytics") await renderAnalytics(root);
     else if (state.tab === "principles") await renderPrinciples(root);
+    root.classList.remove("view-enter");
+    void root.offsetWidth;
+    root.classList.add("view-enter");
   } catch (err) {
     toast(err.message, true);
   }
@@ -28,6 +31,10 @@ document.querySelectorAll(".nav-btn").forEach((btn) => {
   btn.addEventListener("click", () => setTab(btn.dataset.tab));
 });
 
+document.querySelectorAll(".theme-toggle").forEach((btn) => {
+  btn.addEventListener("click", toggleTheme);
+});
+
 document.getElementById("side-export-md")?.addEventListener("click", () =>
   downloadExport("/api/export/markdown", "judgment_archive.md")
 );
@@ -36,6 +43,7 @@ document.getElementById("side-export-json")?.addEventListener("click", () =>
 );
 
 (async function boot() {
+  applyTheme(localStorage.getItem("judgment_theme"));
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }

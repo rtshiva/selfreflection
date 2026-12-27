@@ -1,33 +1,55 @@
 import { api } from "../api.js";
-import { esc, state } from "../ui.js";
+import { emptyStateHtml, esc, setTab, state } from "../ui.js";
+
+const CHART_ICON = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 19h18"/><path d="M5 15l4-4 4 3 6-7"/></svg>`;
 
 function renderCalibrationSvg(buckets) {
-  const w = 360;
-  const h = 220;
-  const pad = 34;
+  const w = 420;
+  const h = 240;
+  const pad = 38;
   const iw = w - pad * 2;
   const ih = h - pad * 2;
   const sx = (v) => pad + v * iw;
   const sy = (v) => h - pad - v * ih;
 
+  const gridLines = [0, 0.25, 0.5, 0.75, 1]
+    .map(
+      (t) => `
+      <line x1="${pad}" y1="${sy(t)}" x2="${w - pad}" y2="${sy(t)}" stroke="var(--border)" />
+      <text x="${pad - 6}" y="${sy(t) + 3}" font-size="10" text-anchor="end" fill="var(--muted)">${Math.round(t * 100)}%</text>
+      <text x="${sx(t)}" y="${h - pad + 14}" font-size="10" text-anchor="middle" fill="var(--muted)">${Math.round(t * 100)}%</text>`
+    )
+    .join("");
+
+  // Soft ideal calibration tolerance band (+-10%)
+  const bandPts = [
+    `${sx(0)},${sy(0.1)}`,
+    `${sx(0.9)},${sy(1)}`,
+    `${sx(1)},${sy(1)}`,
+    `${sx(1)},${sy(0.9)}`,
+    `${sx(0.1)},${sy(0)}`,
+    `${sx(0)},${sy(0)}`,
+  ].join(" ");
+
   const points = buckets.map((b) => `${sx(b.predicted)},${sy(b.actual)}`).join(" ");
   const circles = buckets
     .map(
       (b) => `
-      <circle cx="${sx(b.predicted)}" cy="${sy(b.actual)}" r="${Math.min(10, 4 + b.count)}" fill="var(--accent)" />
-      <text x="${sx(b.predicted)}" y="${sy(b.actual) - 10}" font-size="10" text-anchor="middle" fill="var(--text)">n=${b.count}</text>`
+      <circle cx="${sx(b.predicted)}" cy="${sy(b.actual)}" r="${Math.min(11, 5 + b.count)}" fill="var(--accent)" opacity="0.9">
+        <title>${b.bucket_pct}% predicted → ${Math.round(b.actual * 100)}% actual (n=${b.count})</title>
+      </circle>
+      <text x="${sx(b.predicted)}" y="${sy(b.actual) - 11}" font-size="10" font-weight="600" text-anchor="middle" fill="var(--text)">n=${b.count}</text>`
     )
     .join("");
 
   return `
-    <svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:480px;display:block;">
-      <line x1="${pad}" y1="${h - pad}" x2="${w - pad}" y2="${h - pad}" stroke="var(--border)" />
-      <line x1="${pad}" y1="${pad}" x2="${pad}" y2="${h - pad}" stroke="var(--border)" />
-      <line x1="${sx(0)}" y1="${sy(0)}" x2="${sx(1)}" y2="${sy(1)}" stroke="var(--muted)" stroke-dasharray="4 4" />
-      ${buckets.length > 1 ? `<polyline points="${points}" fill="none" stroke="var(--accent)" stroke-width="2" />` : ""}
+    <svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:520px;display:block;font-variant-numeric:tabular-nums;">
+      ${gridLines}
+      <polygon points="${bandPts}" fill="var(--accent-soft)" opacity="0.55" />
+      <line x1="${sx(0)}" y1="${sy(0)}" x2="${sx(1)}" y2="${sy(1)}" stroke="var(--accent)" stroke-dasharray="4 4" opacity="0.6" />
+      ${buckets.length > 1 ? `<polyline points="${points}" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" />` : ""}
       ${circles}
-      <text x="${w / 2}" y="${h - 6}" font-size="11" text-anchor="middle" fill="var(--muted)">Predicted Confidence</text>
-      <text x="12" y="${h / 2}" font-size="11" text-anchor="middle" fill="var(--muted)" transform="rotate(-90 12 ${h / 2})">Actual Rate</text>
+      <text x="${w / 2}" y="${h - 4}" font-size="11" text-anchor="middle" fill="var(--muted)">Predicted Confidence</text>
     </svg>`;
 }
 
@@ -35,60 +57,97 @@ export async function renderAnalytics(root) {
   const qs = state.analyticsDomain ? `?domain=${encodeURIComponent(state.analyticsDomain)}` : "";
   const data = await api(`/api/analytics${qs}`);
   const b = data.brier;
+  const gaugePct = b.latest_brier != null ? Math.min(100, Math.max(0, (b.latest_brier / 0.35) * 100)) : null;
 
   root.innerHTML = `
     <div class="row space-between">
       <h1>Analytics</h1>
-      <input type="text" id="a-domain" placeholder="Filter domain..." value="${esc(state.analyticsDomain)}" style="width:180px;min-height:38px;" />
+      <input type="text" id="a-domain" placeholder="Filter domain..." value="${esc(state.analyticsDomain)}" style="width:180px;min-height:38px;border-radius:999px;" />
     </div>
-    <p class="subtitle">Proper scoring rules (lower Brier score is better; random 50% baseline = 0.25).</p>
-    <div class="metrics-grid">
-      <div class="metric"><div class="val">${b.initial_brier ?? "—"}</div><div class="lbl">Initial Brier Score</div></div>
-      <div class="metric"><div class="val">${b.latest_brier ?? "—"}</div><div class="lbl">Latest Brier Score</div></div>
-      <div class="metric"><div class="val">0.25</div><div class="lbl">Naive Baseline</div></div>
-      <div class="metric"><div class="val">${b.update_delta ?? "—"}</div><div class="lbl">Update Delta (&lt;0 helped)</div></div>
-      <div class="metric"><div class="val">${b.count}</div><div class="lbl">Scored (excl. ${b.excluded_count})</div></div>
-    </div>
+    <p class="subtitle">Proper scoring rules — lower Brier score is sharper and better calibrated.</p>
 
     <div class="card">
-      <h2>Calibration Curve</h2>
-      ${data.calibration.length ? renderCalibrationSvg(data.calibration) : `<p class="muted">Review binary predictions to populate calibration curve.</p>`}
+      <div class="row space-between">
+        <div>
+          <div class="muted">Latest Brier Score</div>
+          <div style="font-size:32px;font-weight:750;letter-spacing:-0.03em;" class="num">${b.latest_brier ?? "—"}</div>
+        </div>
+        <div style="text-align:right;" class="muted num">
+          <div>Initial: <b>${b.initial_brier ?? "—"}</b></div>
+          <div>Update delta: <b>${b.update_delta ?? "—"}</b></div>
+          <div>Scored: <b>${b.count}</b> (excl. ${b.excluded_count})</div>
+        </div>
+      </div>
+      ${
+        gaugePct != null
+          ? `<div class="brier-gauge">
+              <div class="brier-track">
+                <div class="brier-marker" style="left:${gaugePct}%;"></div>
+              </div>
+              <div class="brier-labels">
+                <span>0.00 Perfect</span>
+                <span>0.15 Strong</span>
+                <span>0.25 Coin flip</span>
+                <span>0.35+</span>
+              </div>
+            </div>`
+          : ""
+      }
     </div>
+
+    ${
+      data.calibration.length
+        ? `<div class="card">
+            <h2>Calibration Curve</h2>
+            ${renderCalibrationSvg(data.calibration)}
+          </div>`
+        : emptyStateHtml(
+            CHART_ICON,
+            "No scored predictions yet",
+            "Review a binary prediction (True / False) to plot your Brier gauge and calibration curve.",
+            "Go to Due & Open",
+            "empty-go-due"
+          )
+    }
 
     <div class="card">
       <h2>Overconfidence Cases (&ge; 70% &amp; False/Worse)</h2>
       ${
         data.overconfidence.length
           ? data.overconfidence
-              .map((c) => `<div class="muted" style="margin:6px 0;">• <b>${Math.round(c.confidence * 100)}%</b> — ${esc(c.statement)}</div>`)
+              .map((c) => `<div class="muted num" style="margin:6px 0;">• <b>${Math.round(c.confidence * 100)}%</b> — ${esc(c.statement)}</div>`)
               .join("")
-          : `<p class="muted">None recorded.</p>`
+          : `<p class="muted" style="margin:0;">None recorded.</p>`
       }
     </div>
 
     <div class="grid-2">
       <div class="card">
-        <h2>Lucky Bad Process (PQ &le; 2, Good Outcome)</h2>
+        <h2>Lucky Bad Process</h2>
+        <p class="muted" style="margin-top:-4px;">Process quality &le; 2, good outcome</p>
         ${
           data.anti_resulting.lucky_bad_process.length
             ? data.anti_resulting.lucky_bad_process
                 .map((x) => `<div class="muted">• ${esc(x.statement)} (PQ ${x.process_quality})</div>`)
                 .join("")
-            : `<p class="muted">None.</p>`
+            : `<p class="muted" style="margin:0;">None.</p>`
         }
       </div>
       <div class="card">
-        <h2>Unlucky Good Process (PQ &ge; 4, Bad Outcome)</h2>
+        <h2>Unlucky Good Process</h2>
+        <p class="muted" style="margin-top:-4px;">Process quality &ge; 4, bad outcome</p>
         ${
           data.anti_resulting.unlucky_good_process.length
             ? data.anti_resulting.unlucky_good_process
                 .map((x) => `<div class="muted">• ${esc(x.statement)} (PQ ${x.process_quality})</div>`)
                 .join("")
-            : `<p class="muted">None.</p>`
+            : `<p class="muted" style="margin:0;">None.</p>`
         }
       </div>
     </div>
   `;
+
+  document.getElementById("empty-go-due")?.addEventListener("click", () => setTab("due"));
 
   let t;
   document.getElementById("a-domain").addEventListener("input", (e) => {
