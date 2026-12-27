@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS confidence_updates (
     entry_id INTEGER NOT NULL,
     new_confidence REAL CHECK(new_confidence BETWEEN 0 AND 1) NOT NULL,
     reason TEXT NOT NULL,
+    reason_type TEXT CHECK(reason_type IN ('new_evidence','time_decay','base_rate_shift','gut_check')),
     updated_at TEXT NOT NULL,
     FOREIGN KEY(entry_id) REFERENCES entries(entry_id)
 );
@@ -90,6 +91,8 @@ CREATE TABLE IF NOT EXISTS habit_logs (
     entry_id INTEGER NOT NULL,
     log_date TEXT NOT NULL,
     completed INTEGER CHECK(completed IN (0,1)) NOT NULL,
+    status TEXT CHECK(status IN ('done','missed','skipped')),
+    miss_reason TEXT,
     note TEXT,
     FOREIGN KEY(entry_id) REFERENCES entries(entry_id),
     UNIQUE(entry_id, log_date)

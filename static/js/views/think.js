@@ -80,8 +80,8 @@ export async function renderThink(root) {
   }
   const linkedPrincipleIds = new Set((activeDraft?.principles || []).map((lp) => lp.principle_id));
   const entryType = activeDraft?.entry_type || draftBuf.entry_type || "prediction";
-  const currentConf = activeDraft?.initial_confidence ?? draftBuf.initial_confidence ?? 0.65;
-  const currentBase = activeDraft?.base_rate ?? draftBuf.base_rate ?? 0.5;
+  const currentConf = activeDraft?.initial_confidence ?? draftBuf.initial_confidence ?? null;
+  const currentBase = activeDraft?.base_rate ?? draftBuf.base_rate ?? null;
   const currentDate = activeDraft?.review_date ?? draftBuf.review_date ?? todayISO(14);
   const currentDomain = activeDraft?.domain ?? draftBuf.domain ?? "";
   const domains = getSuggestedDomains(allRecent);
@@ -145,20 +145,36 @@ export async function renderThink(root) {
           : "What do you predict will happen?"
       }">${esc(activeDraft?.statement ?? draftBuf.statement ?? "")}</textarea>
 
-      <!-- Prediction / Decision Fast Controls -->
+      <!-- Prediction / Decision Fast Controls (Outside-View Base Rate ABOVE Confidence) -->
       <div id="pred-dec-fields">
         <div class="field-group">
           <div class="row space-between">
-            <label style="margin:0;">Confidence</label>
-            <span class="chip-readout" id="conf-val">${Math.round(currentConf * 100)}%</span>
+            <label style="margin:0;">Outside-View Base Rate <span class="muted" style="font-weight:400;">(anchor first)</span></label>
+            <span class="muted num" id="base-val">${currentBase != null ? Math.round(currentBase * 100) + "%" : "unset"}</span>
+          </div>
+          <div class="chip-row" id="base-chips">
+            ${[10, 25, 50, 70, 85]
+              .map(
+                (pct) =>
+                  `<button type="button" class="chip ${currentBase != null && Math.round(currentBase * 100) === pct ? "active" : ""}" data-base="${pct / 100}">${pct}%</button>`
+              )
+              .join("")}
+          </div>
+          <input type="range" id="f-base" min="0" max="1" step="0.01" value="${currentBase ?? 0.5}" data-set="${currentBase != null ? "1" : "0"}" />
+        </div>
+
+        <div class="field-group">
+          <div class="row space-between">
+            <label style="margin:0;">Confidence <span class="muted" style="font-weight:400;">(tap to set)</span></label>
+            <span class="chip-readout" id="conf-val">${currentConf != null ? Math.round(currentConf * 100) + "%" : "unset"}</span>
           </div>
           <div class="chip-row" id="conf-chips">
             ${CONF_CHIPS.map(
               (pct) =>
-                `<button type="button" class="chip ${Math.round(currentConf * 100) === pct ? "active" : ""}" data-conf="${pct / 100}">${pct}%</button>`
+                `<button type="button" class="chip ${currentConf != null && Math.round(currentConf * 100) === pct ? "active" : ""}" data-conf="${pct / 100}">${pct}%</button>`
             ).join("")}
           </div>
-          <input type="range" id="f-conf" min="0" max="1" step="0.01" value="${currentConf}" />
+          <input type="range" id="f-conf" min="0" max="1" step="0.01" value="${currentConf ?? 0.5}" data-set="${currentConf != null ? "1" : "0"}" />
           <div id="calibration-assist" class="assist-strip hidden"></div>
         </div>
 
@@ -212,14 +228,7 @@ export async function renderThink(root) {
           <div id="rigor-pred-only">
             <label for="f-resolution">Resolution Criteria <span class="muted" style="font-weight:400;">(required to commit a prediction)</span></label>
             <input type="text" id="f-resolution" placeholder="By ${esc(currentDate)}, [observable fact] is true/false" value="${esc(activeDraft?.resolution_criteria ?? draftBuf.resolution_criteria ?? "")}" />
-
-            <div class="field-group">
-              <div class="row space-between">
-                <label style="margin:0;">Outside-View Base Rate</label>
-                <span class="muted" id="base-val">${Math.round(currentBase * 100)}%</span>
-              </div>
-              <input type="range" id="f-base" min="0" max="1" step="0.01" value="${currentBase}" />
-            </div>
+            <div id="criteria-lint" class="muted" style="margin-top:4px;font-size:12px;"></div>
 
             <label for="f-premortem">Premortem — Assume it failed badly. Why?</label>
             <textarea id="f-premortem" placeholder="1–3 concrete failure chains...">${esc(activeDraft?.premortem_text ?? draftBuf.premortem_text ?? "")}</textarea>
@@ -345,25 +354,88 @@ export async function renderThink(root) {
     });
   });
 
+  const checkConditionalRigor = () => {
+    if (typeEl.value === "habit") return;
+    const confSet = confEl.dataset.set === "1";
+    const baseSet = baseEl.dataset.set === "1";
+    const c = Number(confEl.value);
+    const b = Number(baseEl.value);
+    const extreme = confSet && (c >= 0.8 || c <= 0.2);
+    const bigJump = confSet && baseSet && Math.abs(c - b) >= 0.25;
+    if (extreme || bigJump) {
+      rigorDetails.open = true;
+      state.rigorOpen = true;
+    }
+  };
+
   const syncConfChips = () => {
+    const isSet = confEl.dataset.set === "1";
     const pct = Math.round(Number(confEl.value) * 100);
-    document.getElementById("conf-val").textContent = `${pct}%`;
+    document.getElementById("conf-val").textContent = isSet ? `${pct}%` : "unset";
     root.querySelectorAll("#conf-chips .chip").forEach((c) => {
-      c.classList.toggle("active", Math.round(Number(c.dataset.conf) * 100) === pct);
+      c.classList.toggle("active", isSet && Math.round(Number(c.dataset.conf) * 100) === pct);
     });
+    checkConditionalRigor();
     scheduleAssistRefresh();
   };
   confEl.addEventListener("input", () => {
+    confEl.dataset.set = "1";
     syncConfChips();
     saveLocalBuffer();
   });
   root.querySelectorAll("#conf-chips .chip").forEach((chip) => {
     chip.addEventListener("click", () => {
       confEl.value = chip.dataset.conf;
+      confEl.dataset.set = "1";
       syncConfChips();
       saveLocalBuffer();
     });
   });
+
+  const syncBaseChips = () => {
+    const isSet = baseEl.dataset.set === "1";
+    const pct = Math.round(Number(baseEl.value) * 100);
+    document.getElementById("base-val").textContent = isSet ? `${pct}%` : "unset";
+    root.querySelectorAll("#base-chips .chip").forEach((c) => {
+      c.classList.toggle("active", isSet && Math.round(Number(c.dataset.base) * 100) === pct);
+    });
+    checkConditionalRigor();
+  };
+  baseEl.addEventListener("input", () => {
+    baseEl.dataset.set = "1";
+    syncBaseChips();
+    saveLocalBuffer();
+  });
+  root.querySelectorAll("#base-chips .chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      baseEl.value = chip.dataset.base;
+      baseEl.dataset.set = "1";
+      syncBaseChips();
+      saveLocalBuffer();
+    });
+  });
+
+  // Deterministic resolution-criteria linter (zero LLM)
+  const VAGUE_RE = /\b(soon|better|worse|maybe|likely|mostly|improve|good|bad|some|many|enough|eventually)\b/i;
+  const MEASURABLE_RE = /(\d|>=|<=|>|<|%|by\s+\w+|yes\/no|merged|released|shipped|completed)/i;
+  const resLintEl = document.getElementById("criteria-lint");
+  const resInputEl = document.getElementById("f-resolution");
+  const runCriteriaLint = () => {
+    if (!resLintEl || !resInputEl) return;
+    const text = resInputEl.value.trim();
+    if (!text) {
+      resLintEl.textContent = "";
+      return;
+    }
+    const hints = [];
+    const vague = text.match(VAGUE_RE);
+    if (vague) hints.push(`Avoid vague word "${vague[0]}"`);
+    if (!MEASURABLE_RE.test(text)) hints.push("Add a number, threshold, or deadline");
+    resLintEl.style.color = hints.length ? "var(--warn)" : "var(--ok)";
+    resLintEl.textContent = hints.length ? `Tip: ${hints.join(" · ")}` : "Clear & verifiable";
+  };
+  resInputEl?.addEventListener("input", runCriteriaLint);
+  runCriteriaLint();
 
   // Live statistical calibration nudges (read-only, strictly assistive)
   let assistTimer;
@@ -374,10 +446,8 @@ export async function renderThink(root) {
       return;
     }
     try {
-      const qs = new URLSearchParams({
-        entry_type: typeEl.value,
-        confidence: String(confEl.value),
-      });
+      const qs = new URLSearchParams({ entry_type: typeEl.value });
+      if (confEl.dataset.set === "1") qs.set("confidence", String(confEl.value));
       if (domainEl.value.trim()) qs.set("domain", domainEl.value.trim());
       const info = await api(`/api/analytics/assist?${qs.toString()}`);
       if (!info.sufficient_data) {
@@ -410,9 +480,8 @@ export async function renderThink(root) {
       assistEl.querySelectorAll(".assist-apply-base").forEach((b) => {
         b.addEventListener("click", () => {
           baseEl.value = b.dataset.val;
-          document.getElementById("base-val").textContent = `${Math.round(Number(b.dataset.val) * 100)}%`;
-          rigorDetails.open = true;
-          state.rigorOpen = true;
+          baseEl.dataset.set = "1";
+          syncBaseChips();
           saveLocalBuffer();
           toast(`Base rate set to ${Math.round(Number(b.dataset.val) * 100)}%`);
         });
@@ -420,6 +489,7 @@ export async function renderThink(root) {
       assistEl.querySelectorAll(".assist-apply-conf").forEach((b) => {
         b.addEventListener("click", () => {
           confEl.value = b.dataset.val;
+          confEl.dataset.set = "1";
           syncConfChips();
           saveLocalBuffer();
         });
@@ -496,8 +566,8 @@ export async function renderThink(root) {
       domain: domainEl.value.trim() || null,
       statement,
       resolution_criteria: t === "habit" ? null : document.getElementById("f-resolution")?.value.trim() || null,
-      base_rate: t === "habit" ? null : Number(baseEl.value),
-      initial_confidence: t === "habit" ? null : Number(confEl.value),
+      base_rate: t === "habit" || baseEl.dataset.set !== "1" ? null : Number(baseEl.value),
+      initial_confidence: t === "habit" || confEl.dataset.set !== "1" ? null : Number(confEl.value),
       premortem_text: t === "habit" ? null : document.getElementById("f-premortem")?.value.trim() || null,
       falsification_trigger: t === "habit" ? null : document.getElementById("f-falsify")?.value.trim() || null,
       review_date: t === "habit" ? null : dateEl.value || null,
@@ -599,6 +669,10 @@ export async function renderThink(root) {
         stmtEl.classList.add("pulse-warn");
         setTimeout(() => stmtEl.classList.remove("pulse-warn"), 900);
         toast("Enter a statement first", true);
+        return;
+      }
+      if (payload.entry_type !== "habit" && payload.initial_confidence == null) {
+        toast("Pick a confidence level before committing", true);
         return;
       }
       if (payload.entry_type === "prediction" && !payload.resolution_criteria) {

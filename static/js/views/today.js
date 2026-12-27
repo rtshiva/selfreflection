@@ -16,23 +16,32 @@ function last7Days() {
   for (let i = -6; i <= 0; i += 1) {
     const d = new Date();
     d.setDate(d.getDate() + i);
-    days.push({
-      iso: todayISO(i),
-      dow: DOW[d.getDay()],
-      dom: d.getDate(),
-      isToday: i === 0,
-    });
+    days.push({ iso: todayISO(i), dow: DOW[d.getDay()], dom: d.getDate(), isToday: i === 0 });
   }
   return days;
+}
+
+function logStatus(log) {
+  if (!log) return "";
+  if (log.status === "done" || log.status === "missed" || log.status === "skipped") return log.status;
+  return log.completed === 1 ? "done" : "missed";
+}
+
+function nextStatus(cur) {
+  if (!cur) return "done";
+  if (cur === "done") return "missed";
+  if (cur === "missed") return "skipped";
+  return "done";
 }
 
 export async function renderToday(root) {
   const today = todayISO();
   const days = last7Days();
-  const [openEntries, openHabits, analytics] = await Promise.all([
+  const [openEntries, openHabits, analytics, stale] = await Promise.all([
     api("/api/entries?status=open"),
     api(`/api/entries?entry_type=habit&status=open&today=${today}`),
     api("/api/analytics"),
+    api(`/api/analytics/stale?today=${today}`),
   ]);
 
   const openNonHabits = openEntries.filter((e) => e.entry_type !== "habit");
@@ -49,7 +58,7 @@ export async function renderToday(root) {
       <button type="button" class="btn btn-sm" id="today-go-history">History &rarr;</button>
     </div>
 
-    <!-- Inline Quick Capture Bar -->
+    <!-- Inline Quick Capture Bar (no silent numeric defaults!) -->
     <div class="card">
       <div class="row" style="gap:8px;flex-wrap:nowrap;">
         <input type="text" id="quick-inline-input" placeholder="Capture a quick thought (Enter saves draft)..." style="font-family:var(--font-serif);font-size:16px;" />
@@ -63,7 +72,7 @@ export async function renderToday(root) {
       </div>
     </div>
 
-    <!-- Due for Review Today (with inline True/False quick resolve for predictions) -->
+    <!-- Due for Review Today (routes to Two-Step Blind Review instead of 1-click bypass) -->
     ${
       dueNow.length
         ? `<div class="card">
@@ -75,20 +84,12 @@ export async function renderToday(root) {
               .slice(0, 4)
               .map(
                 (e) => `
-              <div class="today-due-row" data-due-id="${e.entry_id}">
+              <div class="today-due-row">
                 <div style="flex:1;min-width:0;">
                   <div style="font-weight:600;font-size:14.5px;">${esc(e.statement)}</div>
-                  <div class="muted num">${e.entry_type} · ${e.initial_confidence != null ? Math.round(e.latest_confidence * 100) + "%" : "—"} · due ${esc(e.review_date)}</div>
+                  <div class="muted num">${e.entry_type} · due ${esc(e.review_date)} · confidence hidden until review</div>
                 </div>
-                <div class="row" style="flex-shrink:0;">
-                  ${
-                    e.entry_type === "prediction"
-                      ? `<button type="button" class="btn btn-ok btn-sm btn-qres" data-res="true">True</button>
-                         <button type="button" class="btn btn-danger btn-sm btn-qres" data-res="false">False</button>`
-                      : ""
-                  }
-                  <button type="button" class="btn btn-sm btn-go-review">Full</button>
-                </div>
+                <button type="button" class="btn btn-primary btn-sm btn-go-review">Blind Review &rarr;</button>
               </div>`
               )
               .join("")}
@@ -102,7 +103,33 @@ export async function renderToday(root) {
           </div>`
     }
 
-    <!-- Active Habits (tappable 7-day strip) -->
+    <!-- Stale Open Entries (>50% horizon elapsed, no updates yet) -->
+    ${
+      stale.length
+        ? `<div class="card">
+            <div class="row space-between" style="margin-bottom:6px;">
+              <h2 style="margin:0;">Time to Update? <span class="badge" style="margin-left:6px;">${stale.length}</span></h2>
+              <button type="button" class="btn btn-sm" id="today-go-due-stale">Update in Due</button>
+            </div>
+            <p class="muted" style="margin:0 0 8px;">Past 50% of their horizon with no Bayesian update yet.</p>
+            ${stale
+              .slice(0, 3)
+              .map(
+                (s) => `
+              <div class="today-due-row">
+                <div>
+                  <div style="font-weight:600;font-size:14px;">${esc(s.statement)}</div>
+                  <div class="muted num">${s.progress_pct}% elapsed · due ${esc(s.review_date)}</div>
+                </div>
+                <button type="button" class="btn btn-sm btn-go-review">Update</button>
+              </div>`
+              )
+              .join("")}
+          </div>`
+        : ""
+    }
+
+    <!-- Active Habits (tappable 7-day strip with neutral skipped state) -->
     ${
       openHabits.length
         ? `<div class="card">
@@ -113,21 +140,22 @@ export async function renderToday(root) {
             ${openHabits
               .slice(0, 3)
               .map((h) => {
-                const byDate = new Map((h.habit_logs || []).map((l) => [l.log_date, l.completed]));
-                const st = h.habit_stats || { current_streak: 0, done_last_7: 0 };
+                const byDate = new Map((h.habit_logs || []).map((l) => [l.log_date, l]));
+                const st = h.habit_stats || { current_streak: 0, done_last_7: 0, skipped_last_7: 0 };
+                const denom7 = Math.max(1, 7 - (st.skipped_last_7 || 0));
                 return `
                   <div class="today-habit-item" data-habit="${h.entry_id}">
                     <div class="row space-between">
                       <span style="font-weight:600;font-size:14.5px;">${esc(h.statement)}</span>
-                      <span class="badge habit num">${st.current_streak}d · ${st.done_last_7}/7</span>
+                      <span class="badge habit num">${st.current_streak}d · ${st.done_last_7}/${denom7}</span>
                     </div>
                     <div class="week-strip" style="margin-top:8px;">
                       ${days
                         .map((day) => {
-                          const status = byDate.get(day.iso);
-                          const cls = status === 1 ? "done" : status === 0 ? "miss" : "";
+                          const status = logStatus(byDate.get(day.iso));
+                          const cls = status === "done" ? "done" : status === "missed" ? "miss" : status === "skipped" ? "skip" : "";
                           return `
-                            <button type="button" class="day-pill ${cls} ${day.isToday ? "today" : ""}" data-date="${day.iso}" data-cur="${status ?? ""}">
+                            <button type="button" class="day-pill ${cls} ${day.isToday ? "today" : ""}" data-date="${day.iso}" data-cur="${status}">
                               <span class="dow">${day.dow}</span>
                               <span class="dom">${day.dom}</span>
                             </button>`;
@@ -148,7 +176,7 @@ export async function renderToday(root) {
           <div class="muted" style="font-weight:600;font-size:12.5px;text-transform:uppercase;letter-spacing:0.04em;">Calibration Pulse</div>
           ${
             b.latest_brier != null
-              ? `<div class="num" style="font-size:28px;font-weight:750;letter-spacing:-0.025em;margin-top:2px;">${b.latest_brier} <span class="muted" style="font-size:13px;font-weight:500;">Brier · ${b.count} scored</span></div>`
+              ? `<div class="num" style="font-size:28px;font-weight:750;letter-spacing:-0.025em;margin-top:2px;">${b.latest_brier} <span class="muted" style="font-size:13px;font-weight:500;">Brier · ${b.count} scored${b.brier_skill_score != null ? ` · BSS ${b.brier_skill_score >= 0 ? "+" : ""}${Math.round(b.brier_skill_score * 100)}%` : ""}</span></div>`
               : `<div style="font-size:16px;font-weight:600;margin-top:4px;">Review 1 prediction to unlock your Brier gauge</div>`
           }
         </div>
@@ -169,7 +197,6 @@ export async function renderToday(root) {
     </div>
   `;
 
-  // Inline quick save draft
   const qInput = document.getElementById("quick-inline-input");
   const saveQuickDraft = async (btn) => {
     const text = qInput.value.trim();
@@ -180,7 +207,6 @@ export async function renderToday(root) {
         body: JSON.stringify({
           entry_type: "prediction",
           statement: text,
-          initial_confidence: 0.65,
           review_date: todayISO(14),
           commit_now: false,
         }),
@@ -212,8 +238,8 @@ export async function renderToday(root) {
           entry_type: btn.dataset.quickType,
           statement: text,
           review_date: todayISO(14),
-          initial_confidence: 0.65,
-          base_rate: 0.5,
+          initial_confidence: null,
+          base_rate: null,
         })
       );
       state.activeDraftId = null;
@@ -222,26 +248,9 @@ export async function renderToday(root) {
     });
   });
 
-  // Inline quick True/False resolution on Today
-  root.querySelectorAll(".today-due-row").forEach((row) => {
-    const eid = Number(row.dataset.dueId);
-    row.querySelectorAll(".btn-qres").forEach((btn) => {
-      btn.addEventListener("click", (e) =>
-        withBusy(e.currentTarget, async () => {
-          const resVal = btn.dataset.res;
-          await api(`/api/entries/${eid}/review`, {
-            method: "POST",
-            body: JSON.stringify({ resolution: resVal }),
-          });
-          toast(`Resolved as ${resVal}`);
-          renderToday(root);
-        })
-      );
-    });
-  });
-
   document.getElementById("today-go-history")?.addEventListener("click", () => setTab("history"));
   document.getElementById("today-go-due")?.addEventListener("click", () => setTab("due"));
+  document.getElementById("today-go-due-stale")?.addEventListener("click", () => setTab("due"));
   document.getElementById("today-go-habits")?.addEventListener("click", () => setTab("habits"));
   document.getElementById("today-go-analytics")?.addEventListener("click", () => setTab("analytics"));
   root.querySelectorAll(".btn-go-review").forEach((b) => b.addEventListener("click", () => setTab("due")));
@@ -251,12 +260,12 @@ export async function renderToday(root) {
     item.querySelectorAll(".day-pill").forEach((pill) => {
       pill.addEventListener("click", (e) =>
         withBusy(e.currentTarget, async () => {
-          const nextCompleted = pill.dataset.cur === "1" ? false : true;
+          const next = nextStatus(pill.dataset.cur);
           await api(`/api/entries/${eid}/habit-logs`, {
             method: "POST",
-            body: JSON.stringify({ log_date: pill.dataset.date, completed: nextCompleted }),
+            body: JSON.stringify({ log_date: pill.dataset.date, status: next }),
           });
-          toast(nextCompleted ? `${pill.dataset.date} done` : `${pill.dataset.date} missed`);
+          toast(`${pill.dataset.date}: ${next}`);
           renderToday(root);
         })
       );

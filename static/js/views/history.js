@@ -97,7 +97,7 @@ export async function renderHistory(root) {
           ${d.review ? `<p class="muted"><b>Review:</b> resolution=<code>${esc(d.review.resolution || "—")}</code>, outcome=<code>${esc(d.review.subjective_outcome || "—")}</code>, PQ=<code>${d.review.process_quality ?? "—"}</code>, surprise=<code>${d.review.surprise_level ?? "—"}</code><br/>${esc(d.review.actual_result || "")}</p>` : ""}
           ${d.confidence_updates.length ? `<div class="muted"><b>Updates:</b> ${d.confidence_updates.map((u) => `${Math.round(u.new_confidence * 100)}% (${esc(u.reason)})`).join(" → ")}</div>` : ""}
           ${d.amendments.length ? `<div class="muted" style="margin-top:6px;"><b>Amendments:</b>${d.amendments.map((a) => `<div>• [${esc(a.target_field)}] ${esc(a.note)} <i>(${esc(a.reason)})</i></div>`).join("")}</div>` : ""}
-          ${d.learnings.length ? `<div class="muted" style="margin-top:6px;"><b>Learnings:</b>${d.learnings.map((l) => `<div>• ${esc(l.learning_text)}</div>`).join("")}</div>` : ""}
+          ${d.learnings.length ? `<div class="muted" style="margin-top:6px;"><b>Learnings:</b>${d.learnings.map((l, idx) => `<div class="row space-between" style="margin-top:4px;"><span>• ${esc(l.learning_text)}</span><button type="button" class="btn btn-sm btn-promote-saved" data-lidx="${idx}">Promote</button></div>`).join("")}</div>` : ""}
           ${
             d.review
               ? `<div style="margin-top:10px;">
@@ -105,13 +105,28 @@ export async function renderHistory(root) {
                   <input type="text" class="lrn-text" placeholder="What should future-you remember?" />
                   <div class="row" style="margin-top:6px;">
                     <button class="btn btn-sm btn-primary btn-add-lrn">Save Learning</button>
-                    <button class="btn btn-sm btn-promote">Promote to Principle</button>
+                    <button class="btn btn-sm btn-promote">Save &amp; Promote</button>
                   </div>
                 </div>`
               : ""
           }
         `;
         detailEl.classList.remove("hidden");
+
+        detailEl.querySelectorAll(".btn-promote-saved").forEach((btn) => {
+          btn.addEventListener("click", (e) =>
+            withBusy(e.currentTarget, async () => {
+              const lrn = d.learnings[Number(btn.dataset.lidx)];
+              if (!lrn) return;
+              const p = await api("/api/principles", {
+                method: "POST",
+                body: JSON.stringify({ principle_text: lrn.learning_text, domain: d.domain }),
+              });
+              await api(`/api/entries/${eid}/principles/${p.principle_id}`, { method: "POST" });
+              toast("Learning promoted to principle");
+            })
+          );
+        });
 
         detailEl.querySelector(".btn-add-lrn")?.addEventListener("click", (e) =>
           withBusy(e.currentTarget, async () => {
@@ -127,12 +142,17 @@ export async function renderHistory(root) {
         detailEl.querySelector(".btn-promote")?.addEventListener("click", (e) =>
           withBusy(e.currentTarget, async () => {
             const text = detailEl.querySelector(".lrn-text").value;
+            await api(`/api/entries/${eid}/learnings`, {
+              method: "POST",
+              body: JSON.stringify({ learning_text: text }),
+            });
             const p = await api("/api/principles", {
               method: "POST",
               body: JSON.stringify({ principle_text: text, domain: d.domain }),
             });
             await api(`/api/entries/${eid}/principles/${p.principle_id}`, { method: "POST" });
-            toast("Principle created & linked");
+            toast("Learning saved & promoted");
+            detailEl.classList.add("hidden");
           })
         );
       })

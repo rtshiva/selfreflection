@@ -3,6 +3,7 @@ import { emptyStateHtml, esc, setTab, toast, todayISO } from "../ui.js";
 
 const FLAME_ICON = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21a7 7 0 0 0 7-7c0-4-3-7-7-11-4 4-7 7-7 11a7 7 0 0 0 7 7Z"/></svg>`;
 const DOW = ["S", "M", "T", "W", "T", "F", "S"];
+const MISS_REASONS = ["forgot_cue", "low_energy", "friction", "no_time"];
 
 function last7Days() {
   const days = [];
@@ -19,6 +20,19 @@ function last7Days() {
   return days;
 }
 
+function logStatus(log) {
+  if (!log) return "";
+  if (log.status === "done" || log.status === "missed" || log.status === "skipped") return log.status;
+  return log.completed === 1 ? "done" : "missed";
+}
+
+function nextStatus(cur) {
+  if (!cur) return "done";
+  if (cur === "done") return "missed";
+  if (cur === "missed") return "skipped";
+  return "done";
+}
+
 export async function renderHabits(root) {
   const today = todayISO();
   const days = last7Days();
@@ -26,34 +40,48 @@ export async function renderHabits(root) {
 
   root.innerHTML = `
     <h1>Habits</h1>
-    <p class="subtitle">Tap any day in the week strip to toggle check-ins. Tracked separately from Brier scores.</p>
+    <p class="subtitle">Tap any day to cycle: <b>done</b> → <b>missed</b> → <b>skipped</b> (neutral rest/travel day, keeps streak intact).</p>
     ${
       habits.length
         ? habits
             .map((h) => {
               const logs = h.habit_logs || [];
-              const byDate = new Map(logs.map((l) => [l.log_date, l.completed]));
-              const st = h.habit_stats || { done_last_7: 0, done_last_30: 0, current_streak: 0 };
+              const byDate = new Map(logs.map((l) => [l.log_date, l]));
+              const st = h.habit_stats || { done_last_7: 0, skipped_last_7: 0, done_last_30: 0, current_streak: 0 };
+              const denom7 = Math.max(1, 7 - (st.skipped_last_7 || 0));
+              const todayLog = byDate.get(today);
+              const todaySt = logStatus(todayLog);
               return `
                 <div class="card" data-habit="${h.entry_id}">
                   <div class="row space-between">
                     <div class="entry-title" style="margin:0;">${esc(h.statement)}</div>
-                    <span class="badge habit num">${st.current_streak}d streak · ${st.done_last_7}/7 · ${st.done_last_30}/30</span>
+                    <span class="badge habit num">${st.current_streak}d streak · ${st.done_last_7}/${denom7}${st.skipped_last_7 ? ` (${st.skipped_last_7} skip)` : ""}</span>
                   </div>
                   <p class="muted" style="margin:6px 0 0;">If <b>${esc(h.cue_if || "—")}</b>, then <b>${esc(h.action_then || "—")}</b></p>
                   <div class="week-strip">
                     ${days
                       .map((day) => {
-                        const status = byDate.get(day.iso);
-                        const cls = status === 1 ? "done" : status === 0 ? "miss" : "";
+                        const status = logStatus(byDate.get(day.iso));
+                        const cls = status === "done" ? "done" : status === "missed" ? "miss" : status === "skipped" ? "skip" : "";
                         return `
-                          <button type="button" class="day-pill ${cls} ${day.isToday ? "today" : ""}" data-date="${day.iso}" data-cur="${status ?? ""}" title="${day.iso}">
+                          <button type="button" class="day-pill ${cls} ${day.isToday ? "today" : ""}" data-date="${day.iso}" data-cur="${status}" title="${day.iso}${status ? ` (${status})` : ""}">
                             <span class="dow">${day.dow}</span>
                             <span class="dom">${day.dom}</span>
                           </button>`;
                       })
                       .join("")}
                   </div>
+                  ${
+                    todaySt === "missed"
+                      ? `<div class="chip-row" style="margin-top:10px;">
+                          <span class="muted" style="font-size:12px;">Why missed today?</span>
+                          ${MISS_REASONS.map(
+                            (r) =>
+                              `<button type="button" class="chip ${todayLog?.miss_reason === r ? "active" : ""}" style="min-height:28px;padding:3px 10px;font-size:12px;" data-miss-reason="${r}">${r.replace("_", " ")}</button>`
+                          ).join("")}
+                        </div>`
+                      : ""
+                  }
                 </div>`;
             })
             .join("")
@@ -74,14 +102,24 @@ export async function renderHabits(root) {
     card.querySelectorAll(".day-pill").forEach((pill) => {
       pill.addEventListener("click", (e) =>
         withBusy(e.currentTarget, async () => {
-          const cur = pill.dataset.cur;
-          // Cycle: unlogged -> done, done -> miss, miss -> done
-          const nextCompleted = cur === "1" ? false : true;
+          const next = nextStatus(pill.dataset.cur);
           await api(`/api/entries/${eid}/habit-logs`, {
             method: "POST",
-            body: JSON.stringify({ log_date: pill.dataset.date, completed: nextCompleted }),
+            body: JSON.stringify({ log_date: pill.dataset.date, status: next }),
           });
-          toast(nextCompleted ? `${pill.dataset.date} done` : `${pill.dataset.date} missed`);
+          toast(`${pill.dataset.date}: ${next}`);
+          renderHabits(root);
+        })
+      );
+    });
+    card.querySelectorAll("[data-miss-reason]").forEach((btn) => {
+      btn.addEventListener("click", (e) =>
+        withBusy(e.currentTarget, async () => {
+          await api(`/api/entries/${eid}/habit-logs`, {
+            method: "POST",
+            body: JSON.stringify({ log_date: today, status: "missed", miss_reason: btn.dataset.missReason }),
+          });
+          toast("Miss reason logged");
           renderHabits(root);
         })
       );

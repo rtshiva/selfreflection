@@ -7,7 +7,7 @@ from typing import Any
 from backend.config import get_backup_dir, get_db_path
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
-CURRENT_SCHEMA_VERSION = 2
+CURRENT_SCHEMA_VERSION = 3
 
 
 def utc_now_iso() -> str:
@@ -22,6 +22,27 @@ def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON;")
     conn.execute("PRAGMA busy_timeout = 10000;")
     return conn
+
+
+def _apply_additive_migrations(conn: sqlite3.Connection) -> None:
+    """Idempotently add v3 columns without recreating existing tables."""
+    hl_cols = {r[1] for r in conn.execute("PRAGMA table_info(habit_logs)").fetchall()}
+    if "status" not in hl_cols:
+        conn.execute(
+            "ALTER TABLE habit_logs ADD COLUMN status TEXT CHECK(status IN ('done','missed','skipped'))"
+        )
+    conn.execute(
+        "UPDATE habit_logs SET status = CASE WHEN completed = 1 THEN 'done' ELSE 'missed' END WHERE status IS NULL"
+    )
+    if "miss_reason" not in hl_cols:
+        conn.execute("ALTER TABLE habit_logs ADD COLUMN miss_reason TEXT")
+
+    cu_cols = {r[1] for r in conn.execute("PRAGMA table_info(confidence_updates)").fetchall()}
+    if "reason_type" not in cu_cols:
+        conn.execute(
+            "ALTER TABLE confidence_updates ADD COLUMN reason_type TEXT "
+            "CHECK(reason_type IN ('new_evidence','time_decay','base_rate_shift','gut_check'))"
+        )
 
 
 def init_db(db_path: Path | None = None) -> Path:
@@ -43,6 +64,7 @@ def init_db(db_path: Path | None = None) -> Path:
     try:
         conn.execute("PRAGMA journal_mode = WAL;")
         conn.executescript(schema_sql)
+        _apply_additive_migrations(conn)
         conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION};")
         conn.commit()
     finally:
@@ -411,15 +433,20 @@ def delete_thought_message(message_id: int) -> bool:
 
 # ---------------- Confidence Updates (Bayesian) ----------------
 
-def add_confidence_update(entry_id: int, new_confidence: float, reason: str) -> int:
+def add_confidence_update(
+    entry_id: int,
+    new_confidence: float,
+    reason: str,
+    reason_type: str | None = None,
+) -> int:
     conn = get_connection()
     try:
         cur = conn.execute(
             """
-            INSERT INTO confidence_updates (entry_id, new_confidence, reason, updated_at)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO confidence_updates (entry_id, new_confidence, reason, reason_type, updated_at)
+            VALUES (?, ?, ?, ?, ?)
             """,
-            (entry_id, new_confidence, reason, utc_now_iso()),
+            (entry_id, new_confidence, reason, reason_type, utc_now_iso()),
         )
         conn.commit()
         return int(cur.lastrowid)
@@ -567,19 +594,31 @@ def get_review(entry_id: int) -> dict[str, Any] | None:
 
 # ---------------- Habits ----------------
 
-def upsert_habit_log(entry_id: int, log_date: str, completed: int, note: str | None = None) -> int:
+def upsert_habit_log(
+    entry_id: int,
+    log_date: str,
+    completed: int,
+    note: str | None = None,
+    status: str | None = None,
+    miss_reason: str | None = None,
+) -> int:
+    resolved_status = status if status in ("done", "missed", "skipped") else ("done" if completed == 1 else "missed")
+    resolved_completed = 1 if resolved_status == "done" else 0
+    resolved_miss_reason = miss_reason if resolved_status == "missed" else None
     conn = get_connection()
     try:
         row = conn.execute(
             """
-            INSERT INTO habit_logs (entry_id, log_date, completed, note)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO habit_logs (entry_id, log_date, completed, status, miss_reason, note)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(entry_id, log_date) DO UPDATE SET
                 completed = excluded.completed,
+                status = excluded.status,
+                miss_reason = excluded.miss_reason,
                 note = excluded.note
             RETURNING habit_log_id
             """,
-            (entry_id, log_date, completed, note),
+            (entry_id, log_date, resolved_completed, resolved_status, resolved_miss_reason, note),
         ).fetchone()
         conn.commit()
         return int(row[0])
@@ -841,8 +880,8 @@ def import_all_data(payload: dict[str, Any]) -> dict[str, int]:
                 )
             for u in (e.get("confidence_updates") or []):
                 conn.execute(
-                    "INSERT INTO confidence_updates (entry_id, new_confidence, reason, updated_at) VALUES (?, ?, ?, ?)",
-                    (new_eid, u["new_confidence"], u["reason"], u.get("updated_at") or utc_now_iso()),
+                    "INSERT INTO confidence_updates (entry_id, new_confidence, reason, reason_type, updated_at) VALUES (?, ?, ?, ?, ?)",
+                    (new_eid, u["new_confidence"], u["reason"], u.get("reason_type"), u.get("updated_at") or utc_now_iso()),
                 )
             for a in (e.get("amendments") or []):
                 conn.execute(
@@ -881,9 +920,11 @@ def import_all_data(payload: dict[str, Any]) -> dict[str, int]:
                 )
             for hl in (e.get("habit_logs") or []):
                 completed = 0 if hl.get("completed") is None else int(bool(hl["completed"]))
+                st = hl.get("status") if hl.get("status") in ("done", "missed", "skipped") else ("done" if completed == 1 else "missed")
+                completed = 1 if st == "done" else 0
                 conn.execute(
-                    "INSERT OR IGNORE INTO habit_logs (entry_id, log_date, completed, note) VALUES (?, ?, ?, ?)",
-                    (new_eid, hl["log_date"], completed, hl.get("note")),
+                    "INSERT OR IGNORE INTO habit_logs (entry_id, log_date, completed, status, miss_reason, note) VALUES (?, ?, ?, ?, ?, ?)",
+                    (new_eid, hl["log_date"], completed, st, hl.get("miss_reason"), hl.get("note")),
                 )
             for lrn in (e.get("learnings") or []):
                 conn.execute(

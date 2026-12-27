@@ -1,15 +1,21 @@
+import math
 from datetime import date, timedelta
 from typing import Any
 
 from backend.db.repository import get_connection
+
+LOG_EPS = 1e-6
 
 
 def _fetch_scored_entries(domain: str | None = None) -> list[dict[str, Any]]:
     params: list[Any] = []
     domain_filter = ""
     if domain:
-        domain_filter = "AND e.domain = ?"
-        params.append(domain)
+        if domain == "(untagged)":
+            domain_filter = "AND (e.domain IS NULL OR TRIM(e.domain) = '')"
+        else:
+            domain_filter = "AND e.domain = ?"
+            params.append(domain)
 
     conn = get_connection()
     try:
@@ -45,6 +51,19 @@ def _fetch_scored_entries(domain: str | None = None) -> list[dict[str, Any]]:
         conn.close()
 
 
+def _effective_conf(row: dict[str, Any]) -> float:
+    return float(
+        row["latest_updated_confidence"]
+        if row["latest_updated_confidence"] is not None
+        else row["initial_confidence"]
+    )
+
+
+def _neg_log_likelihood(prob: float, outcome: float) -> float:
+    p = min(max(prob, LOG_EPS), 1.0 - LOG_EPS)
+    return -(outcome * math.log(p) + (1.0 - outcome) * math.log(1.0 - p))
+
+
 def brier_summary(domain: str | None = None) -> dict[str, Any]:
     rows = _fetch_scored_entries(domain)
     binary = [
@@ -60,60 +79,62 @@ def brier_summary(domain: str | None = None) -> dict[str, Any]:
             "initial_brier": None,
             "latest_brier": None,
             "baseline_brier": 0.25,
+            "brier_skill_score": None,
+            "log_score": None,
             "update_delta": None,
         }
 
     init_sq_err = 0.0
     latest_sq_err = 0.0
+    log_loss_sum = 0.0
     for r in binary:
         outcome = 1.0 if r["resolution"] == "true" else 0.0
         f_init = float(r["initial_confidence"])
-        f_latest = (
-            float(r["latest_updated_confidence"])
-            if r["latest_updated_confidence"] is not None
-            else f_init
-        )
+        f_latest = _effective_conf(r)
         init_sq_err += (f_init - outcome) ** 2
         latest_sq_err += (f_latest - outcome) ** 2
+        log_loss_sum += _neg_log_likelihood(f_latest, outcome)
 
     n = len(binary)
-    init_brier = round(init_sq_err / n, 4)
-    latest_brier = round(latest_sq_err / n, 4)
+    init_brier_raw = init_sq_err / n
+    latest_brier_raw = latest_sq_err / n
+    # Compute BSS from unrounded Brier to prevent rounding drift; gate at n >= 3
+    bss = round(1.0 - (latest_brier_raw / 0.25), 4) if n >= 3 else None
+
     return {
         "count": n,
         "excluded_count": len(excluded),
-        "initial_brier": init_brier,
-        "latest_brier": latest_brier,
+        "initial_brier": round(init_brier_raw, 4),
+        "latest_brier": round(latest_brier_raw, 4),
         "baseline_brier": 0.25,
-        "update_delta": round(latest_brier - init_brier, 4),
+        "brier_skill_score": bss,
+        "log_score": round(log_loss_sum / n, 4),
+        "update_delta": round(latest_brier_raw - init_brier_raw, 4),
     }
 
 
 def calibration_buckets(domain: str | None = None) -> list[dict[str, Any]]:
     rows = _fetch_scored_entries(domain)
-    buckets: dict[int, list[float]] = {}
+    buckets: dict[int, list[tuple[float, float]]] = {}
     for r in rows:
         if r["resolution"] not in ("true", "false") or r["initial_confidence"] is None:
             continue
-        f = (
-            float(r["latest_updated_confidence"])
-            if r["latest_updated_confidence"] is not None
-            else float(r["initial_confidence"])
-        )
+        f = _effective_conf(r)
         outcome = 1.0 if r["resolution"] == "true" else 0.0
-        # Consistent 10% decile binning without Python banker's rounding
         bucket = min(90, int(f * 10) * 10)
         if f >= 0.9999:
             bucket = 100
-        buckets.setdefault(bucket, []).append(outcome)
+        buckets.setdefault(bucket, []).append((f, outcome))
 
     result = []
     for bucket in sorted(buckets.keys()):
-        vals = buckets[bucket]
+        pairs = buckets[bucket]
+        probs = [p for p, _ in pairs]
+        vals = [o for _, o in pairs]
         result.append(
             {
                 "bucket_pct": bucket,
-                "predicted": bucket / 100.0,
+                "predicted": round(sum(probs) / len(probs), 4),
                 "actual": round(sum(vals) / len(vals), 4),
                 "count": len(vals),
             }
@@ -121,15 +142,125 @@ def calibration_buckets(domain: str | None = None) -> list[dict[str, Any]]:
     return result
 
 
+def list_distinct_domains() -> list[str]:
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT DISTINCT TRIM(domain) AS d
+            FROM entries
+            WHERE domain IS NOT NULL AND TRIM(domain) != ''
+            ORDER BY d ASC
+            """
+        ).fetchall()
+        return [r[0] for r in rows]
+    finally:
+        conn.close()
+
+
+def domain_breakdown() -> list[dict[str, Any]]:
+    rows = _fetch_scored_entries(None)
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        key = (r["domain"] or "").strip() or "(untagged)"
+        groups.setdefault(key, []).append(r)
+
+    result = []
+    for dom, items in sorted(groups.items()):
+        binary = [r for r in items if r["resolution"] in ("true", "false") and r["initial_confidence"] is not None]
+        excluded = [r for r in items if r["resolution"] in ("ambiguous", "cancelled")]
+        if binary:
+            n = len(binary)
+            true_n = sum(1 for r in binary if r["resolution"] == "true")
+            avg_conf = round(sum(_effective_conf(r) for r in binary) / n, 4)
+            brier = round(
+                sum((_effective_conf(r) - (1.0 if r["resolution"] == "true" else 0.0)) ** 2 for r in binary) / n,
+                4,
+            )
+            hit_rate = round(true_n / n, 4)
+        else:
+            n = 0
+            avg_conf = None
+            brier = None
+            hit_rate = None
+        result.append(
+            {
+                "domain": dom,
+                "count": n,
+                "excluded_count": len(excluded),
+                "hit_rate": hit_rate,
+                "avg_confidence": avg_conf,
+                "brier": brier,
+            }
+        )
+    return result
+
+
+def stale_open_entries(today_str: str | None = None) -> list[dict[str, Any]]:
+    """Open predictions/decisions past 50% of their horizon with zero confidence updates."""
+    today = date.fromisoformat(today_str) if today_str else date.today()
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT
+                e.entry_id,
+                e.entry_type,
+                e.domain,
+                e.statement,
+                e.initial_confidence,
+                e.committed_at,
+                e.review_date,
+                (
+                    SELECT COUNT(*) FROM confidence_updates cu WHERE cu.entry_id = e.entry_id
+                ) AS update_count
+            FROM entries e
+            WHERE e.status = 'open'
+              AND e.entry_type != 'habit'
+              AND e.committed_at IS NOT NULL
+              AND e.review_date IS NOT NULL
+            ORDER BY e.review_date ASC
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+
+    stale: list[dict[str, Any]] = []
+    for r in rows:
+        if r["update_count"] > 0:
+            continue
+        try:
+            committed_dt = date.fromisoformat(r["committed_at"][:10])
+            review_dt = date.fromisoformat(r["review_date"])
+        except ValueError:
+            continue
+        if review_dt <= today:
+            continue
+        horizon = (review_dt - committed_dt).days
+        if horizon <= 0:
+            continue
+        elapsed = (today - committed_dt).days
+        frac = elapsed / horizon
+        if frac > 0.5:
+            stale.append(
+                {
+                    "entry_id": r["entry_id"],
+                    "entry_type": r["entry_type"],
+                    "domain": r["domain"],
+                    "statement": r["statement"],
+                    "initial_confidence": r["initial_confidence"],
+                    "review_date": r["review_date"],
+                    "progress_pct": round(frac * 100),
+                }
+            )
+    return stale
+
+
 def overconfidence_cases(threshold: float = 0.7, domain: str | None = None) -> list[dict[str, Any]]:
     rows = _fetch_scored_entries(domain)
     cases = []
     for r in rows:
-        conf = (
-            r["latest_updated_confidence"]
-            if r["latest_updated_confidence"] is not None
-            else r["initial_confidence"]
-        )
+        conf = _effective_conf(r) if r["initial_confidence"] is not None else None
         if conf is None or conf < threshold:
             continue
         if r["resolution"] == "false" or r["subjective_outcome"] == "worse":
@@ -177,7 +308,7 @@ def anti_resulting_flags(domain: str | None = None) -> dict[str, list[dict[str, 
 def bias_frequency(domain: str | None = None) -> list[dict[str, Any]]:
     conn = get_connection()
     try:
-        if domain:
+        if domain and domain != "(untagged)":
             rows = conn.execute(
                 """
                 SELECT b.bias_type, COUNT(*) AS count
@@ -188,6 +319,17 @@ def bias_frequency(domain: str | None = None) -> list[dict[str, Any]]:
                 ORDER BY count DESC
                 """,
                 (domain,),
+            ).fetchall()
+        elif domain == "(untagged)":
+            rows = conn.execute(
+                """
+                SELECT b.bias_type, COUNT(*) AS count
+                FROM bias_checks b
+                JOIN entries e ON e.entry_id = b.entry_id
+                WHERE e.domain IS NULL OR TRIM(e.domain) = ''
+                GROUP BY b.bias_type
+                ORDER BY count DESC
+                """
             ).fetchall()
         else:
             rows = conn.execute(
@@ -203,22 +345,40 @@ def bias_frequency(domain: str | None = None) -> list[dict[str, Any]]:
         conn.close()
 
 
+def _log_status(log: dict[str, Any]) -> str:
+    st = log.get("status")
+    if st in ("done", "missed", "skipped"):
+        return st
+    return "done" if log.get("completed") == 1 else "missed"
+
+
 def habit_stats(logs: list[dict[str, Any]], today_str: str | None = None) -> dict[str, Any]:
     ref = date.fromisoformat(today_str) if today_str else date.today()
-    done_dates = {l["log_date"] for l in logs if l["completed"] == 1}
-    d7 = sum(1 for i in range(7) if (ref - timedelta(days=i)).isoformat() in done_dates)
-    d30 = sum(1 for i in range(30) if (ref - timedelta(days=i)).isoformat() in done_dates)
+    by_date = {l["log_date"]: _log_status(l) for l in logs}
+    done_dates = {d for d, s in by_date.items() if s == "done"}
+    skipped_dates = {d for d, s in by_date.items() if s == "skipped"}
+    active_dates = done_dates | skipped_dates
 
-    # Current streak ending today (or yesterday if today not yet logged)
+    d7 = sum(1 for i in range(7) if (ref - timedelta(days=i)).isoformat() in done_dates)
+    s7 = sum(1 for i in range(7) if (ref - timedelta(days=i)).isoformat() in skipped_dates)
+    d30 = sum(1 for i in range(30) if (ref - timedelta(days=i)).isoformat() in done_dates)
+    s30 = sum(1 for i in range(30) if (ref - timedelta(days=i)).isoformat() in skipped_dates)
+
+    # Neutral-skipped streak walk, bounded by earliest logged date
     streak = 0
-    cursor = ref if ref.isoformat() in done_dates else ref - timedelta(days=1)
-    while cursor.isoformat() in done_dates:
-        streak += 1
-        cursor -= timedelta(days=1)
+    if logs:
+        earliest = min(date.fromisoformat(l["log_date"]) for l in logs)
+        cursor = ref if ref.isoformat() in active_dates else ref - timedelta(days=1)
+        while cursor >= earliest and cursor.isoformat() in active_dates:
+            if cursor.isoformat() in done_dates:
+                streak += 1
+            cursor -= timedelta(days=1)
 
     return {
         "done_last_7": d7,
+        "skipped_last_7": s7,
         "done_last_30": d30,
+        "skipped_last_30": s30,
         "current_streak": streak,
         "total_logged": len(logs),
     }
@@ -245,7 +405,6 @@ def calibration_assist(
         if r["resolution"] in ("true", "false") and r["initial_confidence"] is not None
     ]
 
-    # Prefer domain reference class when it has enough samples; otherwise fall back to overall.
     if clean_domain and len(domain_rows) >= min_samples:
         ref_rows = domain_rows
         ref_scope = clean_domain
@@ -265,30 +424,21 @@ def calibration_assist(
             "nudges": [],
         }
 
-    def _effective_conf(row: dict[str, Any]) -> float:
-        return float(
-            row["latest_updated_confidence"]
-            if row["latest_updated_confidence"] is not None
-            else row["initial_confidence"]
-        )
-
     true_count = sum(1 for r in ref_rows if r["resolution"] == "true")
     hist_base_rate = round(true_count / ref_n, 2)
     avg_conf = round(sum(_effective_conf(r) for r in ref_rows) / ref_n, 2)
     overall_gap = round(avg_conf - hist_base_rate, 2)
 
-    nudges: list[dict[str, Any]] = []
-    nudges.append(
+    nudges: list[dict[str, Any]] = [
         {
             "kind": "base_rate",
             "message": f"Historical hit rate ({ref_scope}): {true_count}/{ref_n} ({round(hist_base_rate * 100)}%) resolved true.",
             "suggested_base_rate": hist_base_rate,
         }
-    )
+    ]
 
     band_match = None
     if confidence is not None:
-        # Compare against historical predictions within +/- 12% of the selected confidence
         band_rows = [r for r in ref_rows if abs(_effective_conf(r) - confidence) <= 0.12]
         if len(band_rows) >= min_samples:
             band_true = sum(1 for r in band_rows if r["resolution"] == "true")
@@ -339,7 +489,6 @@ def calibration_assist(
                 }
             )
 
-    # Check high-confidence misses in reference class
     hc_misses = [r for r in ref_rows if _effective_conf(r) >= 0.7 and r["resolution"] == "false"]
     if hc_misses:
         nudges.append(
@@ -366,8 +515,10 @@ def calibration_assist(
 def analytics_dashboard(domain: str | None = None) -> dict[str, Any]:
     return {
         "domain": domain,
+        "domains": list_distinct_domains(),
         "brier": brier_summary(domain),
         "calibration": calibration_buckets(domain),
+        "domain_breakdown": domain_breakdown(),
         "overconfidence": overconfidence_cases(domain=domain),
         "anti_resulting": anti_resulting_flags(domain=domain),
         "bias_frequency": bias_frequency(domain=domain),

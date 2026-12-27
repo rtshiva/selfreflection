@@ -692,6 +692,31 @@ kbd {
   color: var(--danger);
 }
 .day-pill.miss .dom { color: var(--danger); }
+.day-pill.skip {
+  background: var(--surface-2);
+  border-style: dashed;
+  border-color: var(--border-strong);
+  color: var(--muted);
+}
+.day-pill.skip .dom { color: var(--muted); }
+
+/* Domain Breakdown Table */
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+.data-table th, .data-table td {
+  text-align: left;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.data-table th {
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
 
 /* Metrics & Brier Visual Gauge */
 .metrics-grid {

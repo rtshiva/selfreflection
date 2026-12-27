@@ -109,6 +109,10 @@ class ThoughtMessageCreate(BaseModel):
 class ConfidenceUpdateCreate(BaseModel):
     new_confidence: float = Field(..., ge=0.0, le=1.0)
     reason: str
+    reason_type: Optional[str] = Field(
+        default=None,
+        pattern="^(new_evidence|time_decay|base_rate_shift|gut_check)$",
+    )
 
 
 class AssumptionCreate(BaseModel):
@@ -138,7 +142,9 @@ class ReviewCreate(BaseModel):
 
 class HabitLogCreate(BaseModel):
     log_date: str = Field(..., pattern=ISO_DATE_PATTERN)
-    completed: bool
+    completed: Optional[bool] = None
+    status: Optional[str] = Field(default=None, pattern="^(done|missed|skipped)$")
+    miss_reason: Optional[str] = None
     note: Optional[str] = None
 
     @field_validator("log_date")
@@ -317,10 +323,20 @@ def delete_message(message_id: int) -> dict[str, bool]:
 @router.post("/entries/{entry_id}/confidence-updates", status_code=201)
 def add_confidence_update(entry_id: int, payload: ConfidenceUpdateCreate) -> dict[str, Any]:
     try:
-        uid = add_confidence_update_safe(entry_id, payload.new_confidence, payload.reason)
+        uid = add_confidence_update_safe(
+            entry_id,
+            payload.new_confidence,
+            payload.reason,
+            reason_type=payload.reason_type,
+        )
     except (ValueError, LookupError) as exc:
         _handle_err(exc)
-    return {"update_id": uid, "entry_id": entry_id, "new_confidence": payload.new_confidence}
+    return {
+        "update_id": uid,
+        "entry_id": entry_id,
+        "new_confidence": payload.new_confidence,
+        "reason_type": payload.reason_type,
+    }
 
 
 @router.post("/entries/{entry_id}/assumptions", status_code=201)
@@ -370,7 +386,14 @@ def submit_review(entry_id: int, payload: ReviewCreate) -> dict[str, Any]:
 @router.post("/entries/{entry_id}/habit-logs", status_code=201)
 def upsert_habit_log(entry_id: int, payload: HabitLogCreate) -> dict[str, Any]:
     try:
-        lid = log_habit_safe(entry_id, payload.log_date, payload.completed, payload.note)
+        lid = log_habit_safe(
+            entry_id,
+            payload.log_date,
+            completed=payload.completed,
+            note=payload.note,
+            status=payload.status,
+            miss_reason=payload.miss_reason,
+        )
     except (ValueError, LookupError) as exc:
         _handle_err(exc)
     return {"habit_log_id": lid, "entry_id": entry_id}
@@ -432,6 +455,20 @@ def link_principle(entry_id: int, principle_id: int) -> dict[str, bool]:
 @router.get("/analytics")
 def get_analytics(domain: Optional[str] = Query(default=None)) -> dict[str, Any]:
     return analytics_dashboard(domain=domain)
+
+
+@router.get("/analytics/stale")
+def get_stale_entries(
+    today: Optional[str] = Query(default=None, pattern=ISO_DATE_PATTERN),
+) -> list[dict[str, Any]]:
+    from backend.analytics.queries import stale_open_entries
+
+    if today is not None:
+        try:
+            date.fromisoformat(today)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid calendar date for 'today': {today}") from exc
+    return stale_open_entries(today_str=today)
 
 
 @router.get("/analytics/assist")

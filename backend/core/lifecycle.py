@@ -8,6 +8,8 @@ VALID_RESOLUTIONS = ("true", "false", "ambiguous", "cancelled")
 VALID_OUTCOMES = ("better", "same", "worse")
 VALID_BIAS_RESPONSES = ("yes", "no", "unsure")
 VALID_AMENDMENT_TARGETS = ("statement", "resolution_criteria", "premortem_text", "review", "note")
+VALID_UPDATE_REASON_TYPES = ("new_evidence", "time_decay", "base_rate_shift", "gut_check")
+VALID_HABIT_STATUSES = ("done", "missed", "skipped")
 
 
 def _validate_prob(val: float | None, name: str) -> None:
@@ -192,7 +194,12 @@ def delete_thought_message_safe(message_id: int) -> None:
     repository.delete_thought_message(message_id)
 
 
-def add_confidence_update_safe(entry_id: int, new_confidence: float, reason: str) -> int:
+def add_confidence_update_safe(
+    entry_id: int,
+    new_confidence: float,
+    reason: str,
+    reason_type: str | None = None,
+) -> int:
     entry = repository.get_entry(entry_id)
     if not entry:
         raise LookupError("Entry not found")
@@ -201,7 +208,9 @@ def add_confidence_update_safe(entry_id: int, new_confidence: float, reason: str
     _validate_prob(new_confidence, "new_confidence")
     if not reason or not reason.strip():
         raise ValueError("A reason is required when updating confidence")
-    return repository.add_confidence_update(entry_id, new_confidence, reason.strip())
+    if reason_type is not None and reason_type not in VALID_UPDATE_REASON_TYPES:
+        raise ValueError(f"reason_type must be one of {VALID_UPDATE_REASON_TYPES}")
+    return repository.add_confidence_update(entry_id, new_confidence, reason.strip(), reason_type=reason_type)
 
 
 def review_entry_safe(
@@ -242,17 +251,32 @@ def review_entry_safe(
     )
 
 
-def log_habit_safe(entry_id: int, log_date: str, completed: bool, note: str | None = None) -> int:
+def log_habit_safe(
+    entry_id: int,
+    log_date: str,
+    completed: bool | None = None,
+    note: str | None = None,
+    status: str | None = None,
+    miss_reason: str | None = None,
+) -> int:
     entry = repository.get_entry(entry_id)
     if not entry:
         raise LookupError("Entry not found")
     if entry["entry_type"] != "habit":
         raise ValueError("Habit logs are only valid for habit entries")
+    if status is None and completed is None:
+        raise ValueError("Either 'status' or 'completed' must be provided")
+    if status is not None and status not in VALID_HABIT_STATUSES:
+        raise ValueError(f"status must be one of {VALID_HABIT_STATUSES}")
+    resolved_status = status if status is not None else ("done" if completed else "missed")
+    resolved_completed = 1 if resolved_status == "done" else 0
     return repository.upsert_habit_log(
         entry_id=entry_id,
         log_date=log_date,
-        completed=1 if completed else 0,
+        completed=resolved_completed,
         note=note.strip() if note else None,
+        status=resolved_status,
+        miss_reason=miss_reason.strip() if (miss_reason and resolved_status == "missed") else None,
     )
 
 

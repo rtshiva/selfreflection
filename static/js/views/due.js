@@ -10,7 +10,7 @@ export async function renderDue(root) {
 
   root.innerHTML = `
     <h1>Due &amp; Open</h1>
-    <p class="subtitle">Core commitments stay locked. Append updates, amendments, or submit your review.</p>
+    <p class="subtitle">Core commitments stay locked. Use blind two-step review so hindsight bias can't color your process rating.</p>
     ${
       items.length
         ? items
@@ -29,27 +29,39 @@ export async function renderDue(root) {
             </div>
             <div class="entry-title">${esc(e.statement)}</div>
             ${e.resolution_criteria ? `<p class="muted"><b>Criteria:</b> ${esc(e.resolution_criteria)}</p>` : ""}
-            <p class="muted">
-              <b>Initial:</b> ${e.initial_confidence != null ? Math.round(e.initial_confidence * 100) + "%" : "—"}
-              ${e.update_count ? ` &rarr; <b>Latest:</b> ${Math.round(e.latest_confidence * 100)}% (${e.update_count} updates)` : ""}
-              ${e.base_rate != null ? ` | <b>Base rate:</b> ${Math.round(e.base_rate * 100)}%` : ""}
-              ${e.amendment_count ? ` | <b>Amendments:</b> ${e.amendment_count}` : ""}
-            </p>
-            ${e.premortem_text ? `<p class="muted"><b>Premortem:</b> ${esc(e.premortem_text)}</p>` : ""}
+
+            <div class="orig-belief-block hidden">
+              <p class="muted num">
+                <b>Initial:</b> ${e.initial_confidence != null ? Math.round(e.initial_confidence * 100) + "%" : "—"}
+                ${e.update_count ? ` &rarr; <b>Latest:</b> ${Math.round(e.latest_confidence * 100)}% (${e.update_count} updates)` : ""}
+                ${e.base_rate != null ? ` | <b>Base rate:</b> ${Math.round(e.base_rate * 100)}%` : ""}
+                ${e.amendment_count ? ` | <b>Amendments:</b> ${e.amendment_count}` : ""}
+              </p>
+              ${e.premortem_text ? `<p class="muted"><b>Premortem:</b> ${esc(e.premortem_text)}</p>` : ""}
+            </div>
+            <button type="button" class="btn btn-sm btn-peek-belief" style="margin-top:4px;">Show original confidence &amp; premortem</button>
 
             <div class="divider"></div>
             <details>
               <summary style="cursor:pointer;font-weight:600;margin-bottom:8px;">Update Confidence (Bayesian)</summary>
               <div class="grid-2">
                 <div>
-                  <label>New Confidence: <span class="upd-lbl">${Math.round((e.latest_confidence ?? 0.5) * 100)}%</span></label>
+                  <label>New Confidence: <span class="upd-lbl num">${Math.round((e.latest_confidence ?? 0.5) * 100)}%</span></label>
                   <input type="range" class="upd-val" min="0" max="1" step="0.01" value="${e.latest_confidence ?? 0.5}" />
                 </div>
                 <div>
-                  <label>Reason for update</label>
-                  <input type="text" class="upd-reason" placeholder="New evidence arrived..." />
+                  <label>Reason Type</label>
+                  <select class="upd-type">
+                    <option value="">— optional —</option>
+                    <option value="new_evidence">New evidence</option>
+                    <option value="time_decay">Time decay</option>
+                    <option value="base_rate_shift">Base rate shift</option>
+                    <option value="gut_check">Gut check</option>
+                  </select>
                 </div>
               </div>
+              <label>Reason for update</label>
+              <input type="text" class="upd-reason" placeholder="What changed?" />
               <button class="btn btn-sm btn-upd" style="margin-top:8px;">Append Update</button>
             </details>
 
@@ -77,42 +89,57 @@ export async function renderDue(root) {
             </details>
 
             <div class="divider"></div>
-            <details>
-              <summary style="cursor:pointer;font-weight:600;margin-bottom:8px;">Submit Review</summary>
-              <div class="grid-2">
-                <div>
-                  <label>Resolution (for Brier score)</label>
-                  <select class="rev-res">
-                    <option value="">—</option>
-                    <option value="true">True (1)</option>
-                    <option value="false">False (0)</option>
-                    <option value="ambiguous">Ambiguous (excluded)</option>
-                    <option value="cancelled">Cancelled (excluded)</option>
-                  </select>
+            <details class="rev-details">
+              <summary style="cursor:pointer;font-weight:600;margin-bottom:8px;">Two-Step Blind Review</summary>
+              <div class="rev-step-1">
+                <p class="muted" style="margin-top:0;"><b>Step 1 of 2:</b> Record what actually happened <i>before</i> seeing your original confidence.</p>
+                <div class="grid-2">
+                  <div>
+                    <label>Resolution (for Brier score)</label>
+                    <select class="rev-res">
+                      <option value="">—</option>
+                      <option value="true">True (1)</option>
+                      <option value="false">False (0)</option>
+                      <option value="ambiguous">Ambiguous (excluded)</option>
+                      <option value="cancelled">Cancelled (excluded)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label>Subjective Outcome (decisions)</label>
+                    <select class="rev-out">
+                      <option value="">—</option>
+                      <option value="better">Better</option>
+                      <option value="same">Same</option>
+                      <option value="worse">Worse</option>
+                    </select>
+                  </div>
                 </div>
-                <div>
-                  <label>Subjective Outcome (decisions)</label>
-                  <select class="rev-out">
-                    <option value="">—</option>
-                    <option value="better">Better</option>
-                    <option value="same">Same</option>
-                    <option value="worse">Worse</option>
-                  </select>
-                </div>
-                <div>
-                  <label>Process Quality (1–5, anti-resulting)</label>
-                  <input type="number" class="rev-pq" min="1" max="5" value="3" />
-                </div>
-                <div>
-                  <label>Surprise Level (1–5)</label>
-                  <input type="number" class="rev-surp" min="1" max="5" value="3" />
+                <label>Actual Result</label>
+                <textarea class="rev-actual" placeholder="Describe the facts of what happened..."></textarea>
+                <div class="row" style="margin-top:8px;">
+                  <button type="button" class="btn btn-primary btn-sm btn-rev-next">Reveal &amp; Continue to Step 2 &rarr;</button>
+                  <button type="button" class="btn btn-danger btn-sm btn-arch">Archive</button>
                 </div>
               </div>
-              <label>Actual Result</label>
-              <textarea class="rev-actual" placeholder="What actually happened?"></textarea>
-              <div class="row" style="margin-top:8px;">
-                <button class="btn btn-primary btn-sm btn-rev">Submit Review</button>
-                <button class="btn btn-danger btn-sm btn-arch">Archive</button>
+
+              <div class="rev-step-2 hidden" style="margin-top:12px;">
+                <p class="muted" style="margin-top:0;"><b>Step 2 of 2:</b> Original belief revealed above. Now rate process quality honestly (separate from outcome).</p>
+                <div class="grid-2">
+                  <div>
+                    <label>Process Quality (1–5, blank = skip)</label>
+                    <input type="number" class="rev-pq" min="1" max="5" placeholder="1–5" />
+                  </div>
+                  <div>
+                    <label>Surprise Level (1–5, blank = skip)</label>
+                    <input type="number" class="rev-surp" min="1" max="5" placeholder="1–5" />
+                  </div>
+                </div>
+                <label>Learning (optional — saved right after review)</label>
+                <input type="text" class="rev-learning" placeholder="What should future-you remember?" />
+                <div class="row" style="margin-top:10px;">
+                  <button type="button" class="btn btn-primary btn-sm btn-rev">Submit Review</button>
+                  <button type="button" class="btn btn-sm btn-rev-back">&larr; Back</button>
+                </div>
               </div>
             </details>
           </div>`;
@@ -132,6 +159,13 @@ export async function renderDue(root) {
 
   root.querySelectorAll(".card[data-entry]").forEach((card) => {
     const eid = Number(card.dataset.entry);
+    const origBlock = card.querySelector(".orig-belief-block");
+    const peekBtn = card.querySelector(".btn-peek-belief");
+    peekBtn?.addEventListener("click", () => {
+      const hidden = origBlock.classList.toggle("hidden");
+      peekBtn.textContent = hidden ? "Show original confidence & premortem" : "Hide original confidence";
+    });
+
     const updVal = card.querySelector(".upd-val");
     const updLbl = card.querySelector(".upd-lbl");
     updVal?.addEventListener("input", () => {
@@ -144,6 +178,7 @@ export async function renderDue(root) {
           body: JSON.stringify({
             new_confidence: Number(updVal.value),
             reason: card.querySelector(".upd-reason").value,
+            reason_type: card.querySelector(".upd-type").value || null,
           }),
         });
         toast("Confidence updated");
@@ -164,10 +199,26 @@ export async function renderDue(root) {
         renderDue(root);
       })
     );
+
+    // Two-step blind review
+    const step1 = card.querySelector(".rev-step-1");
+    const step2 = card.querySelector(".rev-step-2");
+    card.querySelector(".btn-rev-next")?.addEventListener("click", () => {
+      origBlock.classList.remove("hidden");
+      peekBtn.textContent = "Hide original confidence";
+      step1.classList.add("hidden");
+      step2.classList.remove("hidden");
+    });
+    card.querySelector(".btn-rev-back")?.addEventListener("click", () => {
+      step2.classList.add("hidden");
+      step1.classList.remove("hidden");
+    });
+
     card.querySelector(".btn-rev")?.addEventListener("click", (e) =>
       withBusy(e.currentTarget, async () => {
         const pqRaw = card.querySelector(".rev-pq").value;
         const surpRaw = card.querySelector(".rev-surp").value;
+        const lrnText = card.querySelector(".rev-learning").value.trim();
         await api(`/api/entries/${eid}/review`, {
           method: "POST",
           body: JSON.stringify({
@@ -178,6 +229,12 @@ export async function renderDue(root) {
             actual_result: card.querySelector(".rev-actual").value || null,
           }),
         });
+        if (lrnText) {
+          await api(`/api/entries/${eid}/learnings`, {
+            method: "POST",
+            body: JSON.stringify({ learning_text: lrnText }),
+          });
+        }
         toast("Review saved");
         renderDue(root);
       })

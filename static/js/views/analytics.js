@@ -21,7 +21,6 @@ function renderCalibrationSvg(buckets) {
     )
     .join("");
 
-  // Soft ideal calibration tolerance band (+-10%)
   const bandPts = [
     `${sx(0)},${sy(0.1)}`,
     `${sx(0.9)},${sy(1)}`,
@@ -36,7 +35,7 @@ function renderCalibrationSvg(buckets) {
     .map(
       (b) => `
       <circle cx="${sx(b.predicted)}" cy="${sy(b.actual)}" r="${Math.min(11, 5 + b.count)}" fill="var(--accent)" opacity="0.9">
-        <title>${b.bucket_pct}% predicted → ${Math.round(b.actual * 100)}% actual (n=${b.count})</title>
+        <title>Bin ${b.bucket_pct}% · mean predicted ${Math.round(b.predicted * 100)}% → ${Math.round(b.actual * 100)}% actual (n=${b.count})</title>
       </circle>
       <text x="${sx(b.predicted)}" y="${sy(b.actual) - 11}" font-size="10" font-weight="600" text-anchor="middle" fill="var(--text)">n=${b.count}</text>`
     )
@@ -49,7 +48,7 @@ function renderCalibrationSvg(buckets) {
       <line x1="${sx(0)}" y1="${sy(0)}" x2="${sx(1)}" y2="${sy(1)}" stroke="var(--accent)" stroke-dasharray="4 4" opacity="0.6" />
       ${buckets.length > 1 ? `<polyline points="${points}" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" />` : ""}
       ${circles}
-      <text x="${w / 2}" y="${h - 4}" font-size="11" text-anchor="middle" fill="var(--muted)">Predicted Confidence</text>
+      <text x="${w / 2}" y="${h - 4}" font-size="11" text-anchor="middle" fill="var(--muted)">Mean Predicted Confidence per Decile</text>
     </svg>`;
 }
 
@@ -58,13 +57,19 @@ export async function renderAnalytics(root) {
   const data = await api(`/api/analytics${qs}`);
   const b = data.brier;
   const gaugePct = b.latest_brier != null ? Math.min(100, Math.max(0, (b.latest_brier / 0.35) * 100)) : null;
+  const domains = data.domains || [];
+  const hasUntagged = (data.domain_breakdown || []).some((d) => d.domain === "(untagged)");
 
   root.innerHTML = `
     <div class="row space-between">
       <h1>Analytics</h1>
-      <input type="text" id="a-domain" placeholder="Filter domain..." value="${esc(state.analyticsDomain)}" style="width:180px;min-height:38px;border-radius:999px;" />
+      <select id="a-domain" style="width:auto;min-width:150px;min-height:38px;border-radius:999px;">
+        <option value="" ${!state.analyticsDomain ? "selected" : ""}>All domains</option>
+        ${domains.map((d) => `<option value="${esc(d)}" ${state.analyticsDomain === d ? "selected" : ""}>${esc(d)}</option>`).join("")}
+        ${hasUntagged ? `<option value="(untagged)" ${state.analyticsDomain === "(untagged)" ? "selected" : ""}>(untagged)</option>` : ""}
+      </select>
     </div>
-    <p class="subtitle">Proper scoring rules — lower Brier score is sharper and better calibrated.</p>
+    <p class="subtitle">Proper scoring rules — lower Brier &amp; Log Score are better; positive BSS beats a 50% coin flip.</p>
 
     <div class="card">
       <div class="row space-between">
@@ -73,7 +78,8 @@ export async function renderAnalytics(root) {
           <div style="font-size:32px;font-weight:750;letter-spacing:-0.03em;" class="num">${b.latest_brier ?? "—"}</div>
         </div>
         <div style="text-align:right;" class="muted num">
-          <div>Initial: <b>${b.initial_brier ?? "—"}</b></div>
+          <div>BSS (n&ge;3): <b>${b.brier_skill_score != null ? `${b.brier_skill_score >= 0 ? "+" : ""}${Math.round(b.brier_skill_score * 100)}%` : "—"}</b></div>
+          <div title="Clamped at 1e-6; a single 0%/100% miss yields ~13.82">Log score: <b>${b.log_score ?? "—"}</b></div>
           <div>Update delta: <b>${b.update_delta ?? "—"}</b></div>
           <div>Scored: <b>${b.count}</b> (excl. ${b.excluded_count})</div>
         </div>
@@ -108,6 +114,34 @@ export async function renderAnalytics(root) {
             "Go to Due & Open",
             "empty-go-due"
           )
+    }
+
+    ${
+      (data.domain_breakdown || []).length
+        ? `<div class="card" style="overflow-x:auto;">
+            <h2>Domain Breakdown</h2>
+            <table class="data-table">
+              <thead>
+                <tr><th>Domain</th><th>n</th><th>Hit Rate</th><th>Avg Conf</th><th>Brier</th><th>Excl.</th></tr>
+              </thead>
+              <tbody>
+                ${data.domain_breakdown
+                  .map(
+                    (row) => `
+                  <tr>
+                    <td><b>${esc(row.domain)}</b></td>
+                    <td class="num">${row.count}</td>
+                    <td class="num">${row.hit_rate != null ? Math.round(row.hit_rate * 100) + "%" : "—"}</td>
+                    <td class="num">${row.avg_confidence != null ? Math.round(row.avg_confidence * 100) + "%" : "—"}</td>
+                    <td class="num">${row.brier ?? "—"}</td>
+                    <td class="num">${row.excluded_count}</td>
+                  </tr>`
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>`
+        : ""
     }
 
     <div class="card">
@@ -148,19 +182,8 @@ export async function renderAnalytics(root) {
   `;
 
   document.getElementById("empty-go-due")?.addEventListener("click", () => setTab("due"));
-
-  let t;
-  document.getElementById("a-domain").addEventListener("input", (e) => {
-    const pos = e.target.selectionStart;
-    clearTimeout(t);
-    t = setTimeout(async () => {
-      state.analyticsDomain = e.target.value.trim();
-      await renderAnalytics(root);
-      const next = document.getElementById("a-domain");
-      if (next) {
-        next.focus();
-        try { next.setSelectionRange(pos, pos); } catch {}
-      }
-    }, 300);
+  document.getElementById("a-domain").addEventListener("change", (e) => {
+    state.analyticsDomain = e.target.value;
+    renderAnalytics(root);
   });
 }
