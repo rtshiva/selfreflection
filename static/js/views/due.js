@@ -134,6 +134,31 @@ export async function renderDue(root) {
                     <input type="number" class="rev-surp" min="1" max="5" placeholder="1–5" />
                   </div>
                 </div>
+                ${
+                  e.premortem_text
+                    ? `<div class="field-group">
+                        <label>Did one of your premortem risks actually happen?</label>
+                        <select class="rev-pm-hit">
+                          <option value="">— optional —</option>
+                          <option value="yes">Yes — Predicted</option>
+                          <option value="no">No — New Surprise</option>
+                          <option value="na">N/A</option>
+                        </select>
+                      </div>`
+                    : ""
+                }
+                <div class="field-group">
+                  <label>Error Category (if missed or surprised)</label>
+                  <select class="rev-err-cat">
+                    <option value="">— optional —</option>
+                    <option value="bad_info">Bad / incomplete info</option>
+                    <option value="ignored_base_rate">Ignored base rate</option>
+                    <option value="model_error">Model / reasoning error</option>
+                    <option value="timing">Timing off</option>
+                    <option value="pure_luck">Pure luck / noise</option>
+                    <option value="other">Other</option>
+                  </select>
+                </div>
                 <label>Learning (optional — saved right after review)</label>
                 <input type="text" class="rev-learning" placeholder="What should future-you remember?" />
                 <div class="row" style="margin-top:10px;">
@@ -226,6 +251,8 @@ export async function renderDue(root) {
             subjective_outcome: card.querySelector(".rev-out").value || null,
             process_quality: pqRaw === "" ? null : Number(pqRaw),
             surprise_level: surpRaw === "" ? null : Number(surpRaw),
+            premortem_hit: card.querySelector(".rev-pm-hit")?.value || null,
+            error_category: card.querySelector(".rev-err-cat")?.value || null,
             actual_result: card.querySelector(".rev-actual").value || null,
           }),
         });

@@ -78,9 +78,10 @@ export async function renderAnalytics(root) {
           <div style="font-size:32px;font-weight:750;letter-spacing:-0.03em;" class="num">${b.latest_brier ?? "—"}</div>
         </div>
         <div style="text-align:right;" class="muted num">
+          <div>Time-weighted: <b>${b.time_weighted_brier ?? "—"}</b></div>
           <div>BSS (n&ge;3): <b>${b.brier_skill_score != null ? `${b.brier_skill_score >= 0 ? "+" : ""}${Math.round(b.brier_skill_score * 100)}%` : "—"}</b></div>
           <div title="Clamped at 1e-6; a single 0%/100% miss yields ~13.82">Log score: <b>${b.log_score ?? "—"}</b></div>
-          <div>Update delta: <b>${b.update_delta ?? "—"}</b></div>
+          <div>30d / 90d: <b>${data.rolling?.last_30d?.brier ?? "—"}</b> / <b>${data.rolling?.last_90d?.brier ?? "—"}</b></div>
           <div>Scored: <b>${b.count}</b> (excl. ${b.excluded_count})</div>
         </div>
       </div>
@@ -140,6 +141,19 @@ export async function renderAnalytics(root) {
                   .join("")}
               </tbody>
             </table>
+          </div>`
+        : ""
+    }
+
+    ${
+      (data.error_breakdown || []).length
+        ? `<div class="card">
+            <h2>Error Breakdown</h2>
+            <div class="chip-row">
+              ${data.error_breakdown
+                .map((e) => `<span class="badge">${esc(e.error_category.replaceAll("_", " "))}: ${e.count}</span>`)
+                .join("")}
+            </div>
           </div>`
         : ""
     }

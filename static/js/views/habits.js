@@ -58,6 +58,15 @@ export async function renderHabits(root) {
                     <span class="badge habit num">${st.current_streak}d streak · ${st.done_last_7}/${denom7}${st.skipped_last_7 ? ` (${st.skipped_last_7} skip)` : ""}</span>
                   </div>
                   <p class="muted" style="margin:6px 0 0;">If <b>${esc(h.cue_if || "—")}</b>, then <b>${esc(h.action_then || "—")}</b></p>
+                  ${
+                    h.habit_diagnostics && (h.habit_diagnostics.weakest_weekday || h.habit_diagnostics.top_miss_reason)
+                      ? `<div class="muted" style="margin-top:6px;font-size:12px;">
+                          ${h.habit_diagnostics.weakest_weekday ? `Weakest: <b>${esc(h.habit_diagnostics.weakest_weekday.weekday)}</b> (${Math.round(h.habit_diagnostics.weakest_weekday.miss_rate * 100)}% miss)` : ""}
+                          ${h.habit_diagnostics.top_miss_reason ? ` · Top miss: <b>${esc(h.habit_diagnostics.top_miss_reason.reason.replace("_", " "))}</b> (${h.habit_diagnostics.top_miss_reason.count}x)` : ""}
+                          · Trend: <b>${esc(h.habit_diagnostics.momentum)}</b>
+                        </div>`
+                      : ""
+                  }
                   <div class="week-strip">
                     ${days
                       .map((day) => {
@@ -105,6 +114,7 @@ export async function renderHabits(root) {
           const next = nextStatus(pill.dataset.cur);
           await api(`/api/entries/${eid}/habit-logs`, {
             method: "POST",
+            queueOffline: true,
             body: JSON.stringify({ log_date: pill.dataset.date, status: next }),
           });
           toast(`${pill.dataset.date}: ${next}`);

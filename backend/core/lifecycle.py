@@ -10,6 +10,8 @@ VALID_BIAS_RESPONSES = ("yes", "no", "unsure")
 VALID_AMENDMENT_TARGETS = ("statement", "resolution_criteria", "premortem_text", "review", "note")
 VALID_UPDATE_REASON_TYPES = ("new_evidence", "time_decay", "base_rate_shift", "gut_check")
 VALID_HABIT_STATUSES = ("done", "missed", "skipped")
+VALID_PREMORTEM_HITS = ("yes", "no", "na")
+VALID_ERROR_CATEGORIES = ("bad_info", "ignored_base_rate", "model_error", "timing", "pure_luck", "other")
 
 
 def _validate_prob(val: float | None, name: str) -> None:
@@ -28,6 +30,8 @@ def create_entry_safe(
     falsification_trigger: str | None = None,
     cue_if: str | None = None,
     action_then: str | None = None,
+    options_considered: str | None = None,
+    is_reversible: int | None = None,
     review_date: str | None = None,
     commit_now: bool = False,
 ) -> int:
@@ -35,6 +39,8 @@ def create_entry_safe(
         raise ValueError(f"entry_type must be one of {VALID_ENTRY_TYPES}")
     if not statement or not statement.strip():
         raise ValueError("Statement cannot be empty")
+    if is_reversible is not None and is_reversible not in (0, 1):
+        raise ValueError("is_reversible must be 0 or 1")
     _validate_prob(base_rate, "base_rate")
     _validate_prob(initial_confidence, "initial_confidence")
 
@@ -59,6 +65,8 @@ def create_entry_safe(
         falsification_trigger=falsification_trigger.strip() if falsification_trigger else None,
         cue_if=cue_if.strip() if cue_if else None,
         action_then=action_then.strip() if action_then else None,
+        options_considered=options_considered.strip() if options_considered else None,
+        is_reversible=is_reversible,
         review_date=review_date,
         status="open" if commit_now else "draft",
         is_locked=1 if commit_now else 0,
@@ -220,6 +228,8 @@ def review_entry_safe(
     process_quality: int | None = None,
     actual_result: str | None = None,
     surprise_level: int | None = None,
+    premortem_hit: str | None = None,
+    error_category: str | None = None,
 ) -> int:
     entry = repository.get_entry(entry_id)
     if not entry:
@@ -236,6 +246,10 @@ def review_entry_safe(
         raise ValueError("process_quality must be 1–5")
     if surprise_level is not None and not (1 <= surprise_level <= 5):
         raise ValueError("surprise_level must be 1–5")
+    if premortem_hit is not None and premortem_hit not in VALID_PREMORTEM_HITS:
+        raise ValueError(f"premortem_hit must be one of {VALID_PREMORTEM_HITS}")
+    if error_category is not None and error_category not in VALID_ERROR_CATEGORIES:
+        raise ValueError(f"error_category must be one of {VALID_ERROR_CATEGORIES}")
     if entry["entry_type"] == "prediction" and resolution is None:
         raise ValueError("Predictions require a resolution (true/false/ambiguous/cancelled)")
     if entry["entry_type"] == "decision" and (subjective_outcome is None and resolution is None):
@@ -248,6 +262,8 @@ def review_entry_safe(
         process_quality=process_quality,
         actual_result=actual_result.strip() if actual_result else None,
         surprise_level=surprise_level,
+        premortem_hit=premortem_hit,
+        error_category=error_category,
     )
 
 
@@ -427,6 +443,10 @@ def render_markdown_export(data: dict[str, Any]) -> str:
             lines.append(f"- Falsification trigger: {e['falsification_trigger']}")
         if e.get("cue_if") or e.get("action_then"):
             lines.append(f"- Habit intention: If *{e.get('cue_if','')}*, then *{e.get('action_then','')}*")
+        if e.get("options_considered"):
+            lines.append(f"- Options considered: {e['options_considered']}")
+        if e.get("is_reversible") is not None:
+            lines.append(f"- Reversible: `{'yes' if e['is_reversible'] == 1 else 'no'}`")
         if e.get("confidence_updates"):
             lines.append("- Confidence updates:")
             for u in e["confidence_updates"]:
@@ -444,7 +464,8 @@ def render_markdown_export(data: dict[str, Any]) -> str:
             lines.append(
                 f"- Review (`{r['reviewed_at']}`): resolution=`{r.get('resolution')}`, "
                 f"outcome=`{r.get('subjective_outcome')}`, process_quality=`{r.get('process_quality')}`, "
-                f"surprise=`{r.get('surprise_level')}`"
+                f"surprise=`{r.get('surprise_level')}`, premortem_hit=`{r.get('premortem_hit')}`, "
+                f"error_category=`{r.get('error_category')}`"
             )
             if r.get("actual_result"):
                 lines.append(f"  - Actual: {r['actual_result']}")

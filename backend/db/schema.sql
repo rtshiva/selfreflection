@@ -12,6 +12,8 @@ CREATE TABLE IF NOT EXISTS entries (
     falsification_trigger TEXT,
     cue_if TEXT,
     action_then TEXT,
+    options_considered TEXT,
+    is_reversible INTEGER CHECK(is_reversible IN (0,1)),
     created_at TEXT NOT NULL,
     committed_at TEXT,
     review_date TEXT,
@@ -82,6 +84,8 @@ CREATE TABLE IF NOT EXISTS reviews (
     process_quality INTEGER CHECK(process_quality BETWEEN 1 AND 5),
     actual_result TEXT,
     surprise_level INTEGER CHECK(surprise_level BETWEEN 1 AND 5),
+    premortem_hit TEXT CHECK(premortem_hit IN ('yes','no','na')),
+    error_category TEXT CHECK(error_category IN ('bad_info','ignored_base_rate','model_error','timing','pure_luck','other')),
     reviewed_at TEXT NOT NULL,
     FOREIGN KEY(entry_id) REFERENCES entries(entry_id)
 );
@@ -136,6 +140,12 @@ CREATE TABLE IF NOT EXISTS llm_logs (
     FOREIGN KEY(entry_id) REFERENCES entries(entry_id)
 );
 
+CREATE TABLE IF NOT EXISTS processed_mutations (
+    client_mutation_id TEXT PRIMARY KEY,
+    entity_id INTEGER,
+    created_at TEXT NOT NULL
+);
+
 -- Enforce strict NULL-safe immutability of committed entries.
 DROP TRIGGER IF EXISTS prevent_locked_entry_core_edit;
 CREATE TRIGGER prevent_locked_entry_core_edit
@@ -149,6 +159,8 @@ WHEN OLD.is_locked = 1 AND (
     NEW.falsification_trigger IS NOT OLD.falsification_trigger OR
     NEW.cue_if IS NOT OLD.cue_if OR
     NEW.action_then IS NOT OLD.action_then OR
+    NEW.options_considered IS NOT OLD.options_considered OR
+    NEW.is_reversible IS NOT OLD.is_reversible OR
     NEW.review_date IS NOT OLD.review_date OR
     NEW.domain IS NOT OLD.domain OR
     NEW.committed_at IS NOT OLD.committed_at OR

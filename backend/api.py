@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field, field_validator
 
-from backend.analytics.queries import analytics_dashboard, calibration_assist, habit_stats
+from backend.analytics.queries import analytics_dashboard, calibration_assist, habit_diagnostics, habit_stats
 from backend.config import get_db_path
 from backend.core.bias_engine import PREMORTEM_PROMPT, get_default_bias_questions
 from backend.core.lifecycle import (
@@ -64,8 +64,11 @@ class EntryCreate(BaseModel):
     falsification_trigger: Optional[str] = None
     cue_if: Optional[str] = None
     action_then: Optional[str] = None
+    options_considered: Optional[str] = None
+    is_reversible: Optional[int] = Field(default=None, ge=0, le=1)
     review_date: Optional[str] = Field(default=None, pattern=ISO_DATE_PATTERN)
     commit_now: bool = False
+    client_mutation_id: Optional[str] = None
 
     @field_validator("review_date")
     @classmethod
@@ -83,6 +86,8 @@ class EntryPatch(BaseModel):
     falsification_trigger: Optional[str] = None
     cue_if: Optional[str] = None
     action_then: Optional[str] = None
+    options_considered: Optional[str] = None
+    is_reversible: Optional[int] = Field(default=None, ge=0, le=1)
     review_date: Optional[str] = Field(default=None, pattern=ISO_DATE_PATTERN)
 
     @field_validator("review_date")
@@ -104,6 +109,7 @@ class AmendmentCreate(BaseModel):
 class ThoughtMessageCreate(BaseModel):
     role: str = Field(..., pattern="^(self|critic)$")
     text: str
+    client_mutation_id: Optional[str] = None
 
 
 class ConfidenceUpdateCreate(BaseModel):
@@ -138,6 +144,11 @@ class ReviewCreate(BaseModel):
     process_quality: Optional[int] = Field(default=None, ge=1, le=5)
     actual_result: Optional[str] = None
     surprise_level: Optional[int] = Field(default=None, ge=1, le=5)
+    premortem_hit: Optional[str] = Field(default=None, pattern="^(yes|no|na)$")
+    error_category: Optional[str] = Field(
+        default=None,
+        pattern="^(bad_info|ignored_base_rate|model_error|timing|pure_luck|other)$",
+    )
 
 
 class HabitLogCreate(BaseModel):
@@ -146,6 +157,7 @@ class HabitLogCreate(BaseModel):
     status: Optional[str] = Field(default=None, pattern="^(done|missed|skipped)$")
     miss_reason: Optional[str] = None
     note: Optional[str] = None
+    client_mutation_id: Optional[str] = None
 
     @field_validator("log_date")
     @classmethod
@@ -216,15 +228,25 @@ def list_entries(
             logs = repository.get_habit_logs(r["entry_id"])
             r["habit_logs"] = logs[:30]
             r["habit_stats"] = habit_stats(logs, today_str=today)
+            r["habit_diagnostics"] = habit_diagnostics(logs, today_str=today)
     return rows
 
 
 @router.post("/entries", status_code=201)
 def create_entry(payload: EntryCreate) -> dict[str, Any]:
+    if payload.client_mutation_id:
+        existing_id = repository.get_processed_mutation(payload.client_mutation_id)
+        if existing_id is not None:
+            detail = get_entry_detail(existing_id)
+            if detail is not None:
+                return detail
+    data = payload.model_dump(exclude={"client_mutation_id"})
     try:
-        eid = create_entry_safe(**payload.model_dump())
+        eid = create_entry_safe(**data)
     except (ValueError, LookupError) as exc:
         _handle_err(exc)
+    if payload.client_mutation_id:
+        repository.record_processed_mutation(payload.client_mutation_id, eid)
     detail = get_entry_detail(eid)
     assert detail is not None
     return detail
@@ -294,10 +316,16 @@ def add_amendment(entry_id: int, payload: AmendmentCreate) -> dict[str, Any]:
 
 @router.post("/entries/{entry_id}/messages", status_code=201)
 def add_message(entry_id: int, payload: ThoughtMessageCreate) -> dict[str, Any]:
+    if payload.client_mutation_id:
+        existing_id = repository.get_processed_mutation(payload.client_mutation_id)
+        if existing_id is not None:
+            return {"message_id": existing_id, "entry_id": entry_id, "role": payload.role, "text": payload.text.strip()}
     try:
         mid = add_thought_message_safe(entry_id, payload.role, payload.text)
     except (ValueError, LookupError) as exc:
         _handle_err(exc)
+    if payload.client_mutation_id:
+        repository.record_processed_mutation(payload.client_mutation_id, mid)
     return {"message_id": mid, "entry_id": entry_id, "role": payload.role, "text": payload.text.strip()}
 
 
@@ -385,6 +413,10 @@ def submit_review(entry_id: int, payload: ReviewCreate) -> dict[str, Any]:
 
 @router.post("/entries/{entry_id}/habit-logs", status_code=201)
 def upsert_habit_log(entry_id: int, payload: HabitLogCreate) -> dict[str, Any]:
+    if payload.client_mutation_id:
+        existing_id = repository.get_processed_mutation(payload.client_mutation_id)
+        if existing_id is not None:
+            return {"habit_log_id": existing_id, "entry_id": entry_id}
     try:
         lid = log_habit_safe(
             entry_id,
@@ -396,6 +428,8 @@ def upsert_habit_log(entry_id: int, payload: HabitLogCreate) -> dict[str, Any]:
         )
     except (ValueError, LookupError) as exc:
         _handle_err(exc)
+    if payload.client_mutation_id:
+        repository.record_processed_mutation(payload.client_mutation_id, lid)
     return {"habit_log_id": lid, "entry_id": entry_id}
 
 

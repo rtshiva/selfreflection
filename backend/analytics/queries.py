@@ -1,5 +1,5 @@
 import math
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from backend.db.repository import get_connection
@@ -384,6 +384,179 @@ def habit_stats(logs: list[dict[str, Any]], today_str: str | None = None) -> dic
     }
 
 
+_WEEKDAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+
+def habit_diagnostics(logs: list[dict[str, Any]], today_str: str | None = None) -> dict[str, Any]:
+    """Actionable habit diagnostics: weakest weekday (>=14 logs), top miss_reason (>=2), momentum."""
+    ref = date.fromisoformat(today_str) if today_str else date.today()
+    by_date = {l["log_date"]: _log_status(l) for l in logs}
+
+    # Weakest weekday (exclude skipped days)
+    weakest_weekday = None
+    if len(logs) >= 14:
+        counts: dict[int, list[int]] = {}  # weekday -> [missed, total_non_skipped]
+        for l in logs:
+            st = _log_status(l)
+            if st == "skipped":
+                continue
+            try:
+                wd = date.fromisoformat(l["log_date"]).weekday()
+            except ValueError:
+                continue
+            bucket = counts.setdefault(wd, [0, 0])
+            bucket[1] += 1
+            if st == "missed":
+                bucket[0] += 1
+        candidates = [(wd, m / t) for wd, (m, t) in counts.items() if t >= 2 and m > 0]
+        if candidates:
+            worst_wd, worst_rate = max(candidates, key=lambda x: x[1])
+            weakest_weekday = {"weekday": _WEEKDAY_NAMES[worst_wd], "miss_rate": round(worst_rate, 2)}
+
+    # Top miss_reason (>= 2 tagged misses)
+    reason_counts: dict[str, int] = {}
+    for l in logs:
+        if _log_status(l) == "missed" and l.get("miss_reason"):
+            r = l["miss_reason"]
+            reason_counts[r] = reason_counts.get(r, 0) + 1
+    top_miss_reason = None
+    if reason_counts:
+        top_r, top_c = max(reason_counts.items(), key=lambda x: x[1])
+        if top_c >= 2:
+            top_miss_reason = {"reason": top_r, "count": top_c}
+
+    # Momentum: last 7d done vs prior 7d done
+    last_7 = sum(1 for i in range(7) if by_date.get((ref - timedelta(days=i)).isoformat()) == "done")
+    prev_7 = sum(1 for i in range(7, 14) if by_date.get((ref - timedelta(days=i)).isoformat()) == "done")
+    if last_7 > prev_7:
+        momentum = "improving"
+    elif last_7 < prev_7:
+        momentum = "slipping"
+    else:
+        momentum = "steady"
+
+    return {
+        "weakest_weekday": weakest_weekday,
+        "top_miss_reason": top_miss_reason,
+        "last_7_done": last_7,
+        "prev_7_done": prev_7,
+        "momentum": momentum,
+    }
+
+
+def error_breakdown(domain: str | None = None) -> list[dict[str, Any]]:
+    params: list[Any] = []
+    domain_filter = ""
+    if domain:
+        if domain == "(untagged)":
+            domain_filter = "AND (e.domain IS NULL OR TRIM(e.domain) = '')"
+        else:
+            domain_filter = "AND e.domain = ?"
+            params.append(domain)
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            f"""
+            SELECT r.error_category, COUNT(*) AS count
+            FROM reviews r
+            JOIN entries e ON e.entry_id = r.entry_id
+            WHERE r.error_category IS NOT NULL {domain_filter}
+            GROUP BY r.error_category
+            ORDER BY count DESC
+            """,
+            params,
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def _parse_iso_ts(raw: str | None) -> float | None:
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def time_weighted_brier(domain: str | None = None) -> float | None:
+    """Piecewise-constant time-weighted Brier score over [committed_at, reviewed_at]."""
+    params: list[Any] = []
+    domain_filter = ""
+    if domain:
+        if domain == "(untagged)":
+            domain_filter = "AND (e.domain IS NULL OR TRIM(e.domain) = '')"
+        else:
+            domain_filter = "AND e.domain = ?"
+            params.append(domain)
+
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            f"""
+            SELECT e.entry_id, e.initial_confidence, e.committed_at, e.created_at,
+                   r.resolution, r.reviewed_at
+            FROM entries e
+            JOIN reviews r ON r.entry_id = e.entry_id
+            WHERE r.resolution IN ('true','false')
+              AND e.initial_confidence IS NOT NULL
+              {domain_filter}
+            """,
+            params,
+        ).fetchall()
+        scores: list[float] = []
+        for row in rows:
+            outcome = 1.0 if row["resolution"] == "true" else 0.0
+            f0 = float(row["initial_confidence"])
+            t_start = _parse_iso_ts(row["committed_at"] or row["created_at"])
+            t_end = _parse_iso_ts(row["reviewed_at"])
+            updates = conn.execute(
+                "SELECT new_confidence, updated_at FROM confidence_updates WHERE entry_id = ? ORDER BY updated_at ASC, update_id ASC",
+                (row["entry_id"],),
+            ).fetchall()
+            if not updates or t_start is None or t_end is None or t_end <= t_start:
+                scores.append((f0 - outcome) ** 2)
+                continue
+
+            segments: list[tuple[float, float]] = [(t_start, f0)]
+            for u in updates:
+                tu = _parse_iso_ts(u["updated_at"])
+                if tu is None:
+                    continue
+                tu = max(t_start, min(t_end, tu))
+                segments.append((tu, float(u["new_confidence"])))
+
+            total_dur = t_end - t_start
+            weighted_err = 0.0
+            for idx, (seg_t, seg_f) in enumerate(segments):
+                next_t = segments[idx + 1][0] if idx + 1 < len(segments) else t_end
+                dt = max(0.0, next_t - seg_t)
+                weighted_err += dt * ((seg_f - outcome) ** 2)
+            scores.append(weighted_err / total_dur)
+        return round(sum(scores) / len(scores), 4) if scores else None
+    finally:
+        conn.close()
+
+
+def rolling_brier(domain: str | None = None, today_str: str | None = None) -> dict[str, Any]:
+    ref = date.fromisoformat(today_str) if today_str else date.today()
+    rows = [
+        r for r in _fetch_scored_entries(domain)
+        if r["resolution"] in ("true", "false") and r["initial_confidence"] is not None
+    ]
+
+    def _window(days: int) -> dict[str, Any]:
+        cutoff = (ref - timedelta(days=days)).isoformat()
+        subset = [r for r in rows if (r.get("reviewed_at") or "")[:10] >= cutoff]
+        if not subset:
+            return {"count": 0, "brier": None}
+        err = sum((_effective_conf(r) - (1.0 if r["resolution"] == "true" else 0.0)) ** 2 for r in subset)
+        return {"count": len(subset), "brier": round(err / len(subset), 4)}
+
+    return {"last_30d": _window(30), "last_90d": _window(90)}
+
+
 def calibration_assist(
     entry_type: str = "prediction",
     domain: str | None = None,
@@ -516,9 +689,14 @@ def analytics_dashboard(domain: str | None = None) -> dict[str, Any]:
     return {
         "domain": domain,
         "domains": list_distinct_domains(),
-        "brier": brier_summary(domain),
+        "brier": {
+            **brier_summary(domain),
+            "time_weighted_brier": time_weighted_brier(domain),
+        },
+        "rolling": rolling_brier(domain),
         "calibration": calibration_buckets(domain),
         "domain_breakdown": domain_breakdown(),
+        "error_breakdown": error_breakdown(domain),
         "overconfidence": overconfidence_cases(domain=domain),
         "anti_resulting": anti_resulting_flags(domain=domain),
         "bias_frequency": bias_frequency(domain=domain),

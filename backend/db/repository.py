@@ -7,7 +7,7 @@ from typing import Any
 from backend.config import get_backup_dir, get_db_path
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
-CURRENT_SCHEMA_VERSION = 3
+CURRENT_SCHEMA_VERSION = 4
 
 
 def utc_now_iso() -> str:
@@ -42,6 +42,22 @@ def _apply_additive_migrations(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE confidence_updates ADD COLUMN reason_type TEXT "
             "CHECK(reason_type IN ('new_evidence','time_decay','base_rate_shift','gut_check'))"
+        )
+
+    # v4 additive columns (Decision options/reversibility, review premortem_hit/error_category)
+    e_cols = {r[1] for r in conn.execute("PRAGMA table_info(entries)").fetchall()}
+    if "options_considered" not in e_cols:
+        conn.execute("ALTER TABLE entries ADD COLUMN options_considered TEXT")
+    if "is_reversible" not in e_cols:
+        conn.execute("ALTER TABLE entries ADD COLUMN is_reversible INTEGER CHECK(is_reversible IN (0,1))")
+
+    r_cols = {r[1] for r in conn.execute("PRAGMA table_info(reviews)").fetchall()}
+    if "premortem_hit" not in r_cols:
+        conn.execute("ALTER TABLE reviews ADD COLUMN premortem_hit TEXT CHECK(premortem_hit IN ('yes','no','na'))")
+    if "error_category" not in r_cols:
+        conn.execute(
+            "ALTER TABLE reviews ADD COLUMN error_category TEXT "
+            "CHECK(error_category IN ('bad_info','ignored_base_rate','model_error','timing','pure_luck','other'))"
         )
 
 
@@ -124,6 +140,30 @@ def _row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
     return dict(row) if row is not None else None
 
 
+def get_processed_mutation(client_mutation_id: str) -> int | None:
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT entity_id FROM processed_mutations WHERE client_mutation_id = ?",
+            (client_mutation_id,),
+        ).fetchone()
+        return int(row[0]) if row and row[0] is not None else None
+    finally:
+        conn.close()
+
+
+def record_processed_mutation(client_mutation_id: str, entity_id: int) -> None:
+    conn = get_connection()
+    try:
+        conn.execute(
+            "INSERT OR IGNORE INTO processed_mutations (client_mutation_id, entity_id, created_at) VALUES (?, ?, ?)",
+            (client_mutation_id, entity_id, utc_now_iso()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 # ---------------- Entries ----------------
 
 def create_entry(
@@ -137,6 +177,8 @@ def create_entry(
     falsification_trigger: str | None = None,
     cue_if: str | None = None,
     action_then: str | None = None,
+    options_considered: str | None = None,
+    is_reversible: int | None = None,
     review_date: str | None = None,
     status: str = "draft",
     is_locked: int = 0,
@@ -151,13 +193,15 @@ def create_entry(
                 entry_type, domain, statement, resolution_criteria,
                 base_rate, initial_confidence, premortem_text,
                 falsification_trigger, cue_if, action_then,
+                options_considered, is_reversible,
                 created_at, committed_at, review_date, status, is_locked
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 entry_type, domain, statement, resolution_criteria,
                 base_rate, initial_confidence, premortem_text,
                 falsification_trigger, cue_if, action_then,
+                options_considered, is_reversible,
                 now, committed_at, review_date, status, is_locked,
             ),
         )
@@ -244,7 +288,8 @@ def update_draft_entry(entry_id: int, fields: dict[str, Any]) -> None:
     allowed = {
         "domain", "statement", "resolution_criteria", "base_rate",
         "initial_confidence", "premortem_text", "falsification_trigger",
-        "cue_if", "action_then", "review_date",
+        "cue_if", "action_then", "options_considered", "is_reversible",
+        "review_date",
     }
     updates = {k: v for k, v in fields.items() if k in allowed}
     if not updates:
@@ -561,6 +606,8 @@ def create_review(
     process_quality: int | None,
     actual_result: str | None,
     surprise_level: int | None,
+    premortem_hit: str | None = None,
+    error_category: str | None = None,
 ) -> int:
     conn = get_connection()
     try:
@@ -568,12 +615,12 @@ def create_review(
             """
             INSERT INTO reviews (
                 entry_id, resolution, subjective_outcome, process_quality,
-                actual_result, surprise_level, reviewed_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                actual_result, surprise_level, premortem_hit, error_category, reviewed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 entry_id, resolution, subjective_outcome, process_quality,
-                actual_result, surprise_level, utc_now_iso(),
+                actual_result, surprise_level, premortem_hit, error_category, utc_now_iso(),
             ),
         )
         conn.execute("UPDATE entries SET status = 'reviewed' WHERE entry_id = ?", (entry_id,))
@@ -859,13 +906,15 @@ def import_all_data(payload: dict[str, Any]) -> dict[str, int]:
                     entry_type, domain, statement, resolution_criteria,
                     base_rate, initial_confidence, premortem_text,
                     falsification_trigger, cue_if, action_then,
+                    options_considered, is_reversible,
                     created_at, committed_at, review_date, status, is_locked
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     e["entry_type"], e.get("domain"), e["statement"].strip(), e.get("resolution_criteria"),
                     e.get("base_rate"), e.get("initial_confidence"), e.get("premortem_text"),
                     e.get("falsification_trigger"), e.get("cue_if"), e.get("action_then"),
+                    e.get("options_considered"), e.get("is_reversible"),
                     e.get("created_at") or utc_now_iso(), e.get("committed_at"), e.get("review_date"),
                     e.get("status") or "draft", is_locked,
                 ),
@@ -909,13 +958,14 @@ def import_all_data(payload: dict[str, Any]) -> dict[str, int]:
                     """
                     INSERT INTO reviews (
                         entry_id, resolution, subjective_outcome, process_quality,
-                        actual_result, surprise_level, reviewed_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        actual_result, surprise_level, premortem_hit, error_category, reviewed_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         new_eid, rev.get("resolution"), rev.get("subjective_outcome"),
                         rev.get("process_quality"), rev.get("actual_result"),
-                        rev.get("surprise_level"), rev.get("reviewed_at") or utc_now_iso(),
+                        rev.get("surprise_level"), rev.get("premortem_hit"),
+                        rev.get("error_category"), rev.get("reviewed_at") or utc_now_iso(),
                     ),
                 )
             for hl in (e.get("habit_logs") or []):

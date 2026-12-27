@@ -54,7 +54,7 @@ def test_v2_to_v3_additive_migration_backfills_habit_status(tmp_path):
         else:
             os.environ["JUDGMENT_BACKUP_DIR"] = old_bdir
 
-    assert len(list(bdir.glob("app_pre_v3_*.db"))) == 1
+    assert len(list(bdir.glob(f"app_pre_v{CURRENT_SCHEMA_VERSION}_*.db"))) == 1
     conn = get_connection(db_file)
     try:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == CURRENT_SCHEMA_VERSION

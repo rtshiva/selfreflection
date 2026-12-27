@@ -1,4 +1,4 @@
-import { api, downloadExport } from "./api.js";
+import { api, downloadExport, syncPendingOffline } from "./api.js";
 import { applyTheme, registerRenderer, setTab, state, toast, toggleTheme } from "./ui.js";
 import { renderAnalytics } from "./views/analytics.js";
 import { renderDue } from "./views/due.js";
@@ -62,8 +62,11 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+window.addEventListener("online", syncPendingOffline);
+
 (async function boot() {
   applyTheme(localStorage.getItem("judgment_theme"));
+  syncPendingOffline().catch(() => {});
   const hashTab = window.location.hash.replace("#", "");
   if (["today", "think", "due", "history", "habits", "analytics", "principles"].includes(hashTab)) {
     state.tab = hashTab;

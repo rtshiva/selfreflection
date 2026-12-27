@@ -1,10 +1,26 @@
+import { enqueueMutation, flushOfflineQueue, makeMutationId } from "./offline_queue.js";
 import { toast } from "./ui.js";
 
-export async function api(path, opts = {}, _retried = false) {
+export async function api(path, opts = {}, _retried = false, allowQueue = true) {
   const pin = localStorage.getItem("judgment_pin");
   const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
   if (pin) headers["X-Judgment-Pin"] = pin;
-  const res = await fetch(path, { ...opts, headers });
+
+  let res;
+  try {
+    res = await fetch(path, { ...opts, headers });
+  } catch (networkErr) {
+    // Only queue safe idempotent POST mutations on genuine network outage
+    if (allowQueue && opts.method === "POST" && opts.queueOffline && opts.body) {
+      const parsed = JSON.parse(opts.body);
+      if (!parsed.client_mutation_id) parsed.client_mutation_id = makeMutationId();
+      await enqueueMutation(path, opts.method, parsed);
+      toast("Saved offline — will sync automatically");
+      return { queued: true, client_mutation_id: parsed.client_mutation_id };
+    }
+    throw networkErr;
+  }
+
   if (!res.ok) {
     let msg = res.statusText;
     try {
@@ -15,13 +31,18 @@ export async function api(path, opts = {}, _retried = false) {
       const entered = prompt("Enter LAN PIN:");
       if (entered) {
         localStorage.setItem("judgment_pin", entered);
-        return api(path, opts, true);
+        return api(path, opts, true, allowQueue);
       }
     }
     throw new Error(msg);
   }
   const ct = res.headers.get("content-type") || "";
   return ct.includes("application/json") ? res.json() : res.text();
+}
+
+export async function syncPendingOffline() {
+  const count = await flushOfflineQueue(api);
+  if (count > 0) toast(`Synced ${count} offline ${count === 1 ? "entry" : "entries"}`);
 }
 
 export async function downloadExport(url, filename, _retried = false) {

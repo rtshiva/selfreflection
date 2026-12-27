@@ -176,6 +176,29 @@ export async function renderThink(root) {
           </div>
           <input type="range" id="f-conf" min="0" max="1" step="0.01" value="${currentConf ?? 0.5}" data-set="${currentConf != null ? "1" : "0"}" />
           <div id="calibration-assist" class="assist-strip hidden"></div>
+          <details class="disclosure" style="margin-top:8px;">
+            <summary>Decompose probability (Fermi helper)</summary>
+            <div class="disclosure-body">
+              <div class="grid-2">
+                <div>
+                  <label>Combine mode</label>
+                  <select id="fermi-mode">
+                    <option value="and">AND (all must happen)</option>
+                    <option value="or">OR (at least one happens)</option>
+                    <option value="avg">Average</option>
+                  </select>
+                </div>
+                <div>
+                  <label>Sub-event % (comma-separated)</label>
+                  <input type="text" id="fermi-vals" placeholder="e.g., 70, 80, 90" />
+                </div>
+              </div>
+              <div class="row space-between" style="margin-top:8px;">
+                <span class="muted num" id="fermi-out">Result: —</span>
+                <button type="button" class="btn btn-sm" id="btn-fermi-apply">Apply to Confidence</button>
+              </div>
+            </div>
+          </details>
         </div>
 
         <div class="field-group">
@@ -190,6 +213,20 @@ export async function renderThink(root) {
             }).join("")}
             <input type="date" id="f-review-date" class="chip-date" value="${esc(currentDate)}" aria-label="Custom review date" />
           </div>
+        </div>
+      </div>
+
+      <!-- Decision-only fields (Options considered & Reversibility) -->
+      <div id="decision-fields" class="hidden">
+        <label for="f-options">Options Considered <span class="muted" style="font-weight:400;">(list 2+ alternatives)</span></label>
+        <input type="text" id="f-options" placeholder="e.g., Build vs. Buy vs. Do nothing" value="${esc(activeDraft?.options_considered ?? draftBuf.options_considered ?? "")}" />
+        <div class="field-group">
+          <label style="margin:0 0 6px;">Is this decision reversible?</label>
+          <div class="chip-row" id="rev-chips">
+            <button type="button" class="chip ${activeDraft?.is_reversible === 1 ? "active" : ""}" data-rev="1">Reversible (2-way door)</button>
+            <button type="button" class="chip ${activeDraft?.is_reversible === 0 ? "active" : ""}" data-rev="0">Irreversible (1-way door)</button>
+          </div>
+          <input type="hidden" id="f-reversible" value="${activeDraft?.is_reversible ?? draftBuf.is_reversible ?? ""}" />
         </div>
       </div>
 
@@ -323,26 +360,79 @@ export async function renderThink(root) {
   const typeEl = document.getElementById("f-type");
   const stmtEl = document.getElementById("f-statement");
   const predFields = document.getElementById("pred-dec-fields");
+  const decisionFields = document.getElementById("decision-fields");
   const habitFields = document.getElementById("habit-fields");
   const rigorPredOnly = document.getElementById("rigor-pred-only");
   const baseEl = document.getElementById("f-base");
   const confEl = document.getElementById("f-conf");
   const dateEl = document.getElementById("f-review-date");
   const domainEl = document.getElementById("f-domain");
+  const revEl = document.getElementById("f-reversible");
+  const optEl = document.getElementById("f-options");
 
   const syncTypeUI = () => {
     const t = typeEl.value;
     const isHabit = t === "habit";
+    const isDecision = t === "decision";
     predFields.classList.toggle("hidden", isHabit);
     rigorPredOnly.classList.toggle("hidden", isHabit);
+    decisionFields.classList.toggle("hidden", !isDecision);
     habitFields.classList.toggle("hidden", !isHabit);
     stmtEl.placeholder = isHabit
       ? "Optional short title (auto-filled from If–Then below)..."
-      : t === "decision"
+      : isDecision
       ? "What are you deciding?"
       : "What do you predict will happen?";
   };
   syncTypeUI();
+
+  root.querySelectorAll("#rev-chips .chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const next = revEl.value === chip.dataset.rev ? "" : chip.dataset.rev;
+      revEl.value = next;
+      root.querySelectorAll("#rev-chips .chip").forEach((c) => c.classList.toggle("active", c.dataset.rev === next));
+      if (next === "0") {
+        rigorDetails.open = true;
+        state.rigorOpen = true;
+      }
+      saveLocalBuffer();
+    });
+  });
+
+  // Fermi probability calculator (pure client-side, zero schema bloat)
+  const fermiMode = document.getElementById("fermi-mode");
+  const fermiVals = document.getElementById("fermi-vals");
+  const fermiOut = document.getElementById("fermi-out");
+  let fermiComputed = null;
+  const computeFermi = () => {
+    const nums = (fermiVals?.value || "")
+      .split(",")
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isFinite(n) && n >= 0 && n <= 100)
+      .map((n) => n / 100);
+    if (!nums.length) {
+      fermiComputed = null;
+      if (fermiOut) fermiOut.textContent = "Result: —";
+      return;
+    }
+    const mode = fermiMode.value;
+    let res;
+    if (mode === "and") res = nums.reduce((a, b) => a * b, 1);
+    else if (mode === "or") res = 1 - nums.reduce((a, b) => a * (1 - b), 1);
+    else res = nums.reduce((a, b) => a + b, 0) / nums.length;
+    fermiComputed = Math.max(0, Math.min(1, Math.round(res * 100) / 100));
+    fermiOut.textContent = `Result: ${Math.round(fermiComputed * 100)}%`;
+  };
+  fermiMode?.addEventListener("change", computeFermi);
+  fermiVals?.addEventListener("input", computeFermi);
+  document.getElementById("btn-fermi-apply")?.addEventListener("click", () => {
+    if (fermiComputed == null) return;
+    confEl.value = String(fermiComputed);
+    confEl.dataset.set = "1";
+    syncConfChips();
+    saveLocalBuffer();
+    toast(`Confidence set to ${Math.round(fermiComputed * 100)}%`);
+  });
 
   root.querySelectorAll(".seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -573,6 +663,8 @@ export async function renderThink(root) {
       review_date: t === "habit" ? null : dateEl.value || null,
       cue_if: t === "habit" ? cue || null : null,
       action_then: t === "habit" ? action || null : null,
+      options_considered: t === "decision" ? optEl?.value.trim() || null : null,
+      is_reversible: t === "decision" && revEl?.value !== "" ? Number(revEl.value) : null,
     };
   }
 

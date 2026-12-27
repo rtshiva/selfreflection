@@ -1,9 +1,10 @@
-const CACHE_NAME = "judgment-app-v9";
+const CACHE_NAME = "judgment-app-v10";
 const SHELL_ASSETS = [
   "/",
   "/static/styles.css",
   "/static/js/main.js",
   "/static/js/api.js",
+  "/static/js/offline_queue.js",
   "/static/js/ui.js",
   "/static/js/views/today.js",
   "/static/js/views/think.js",
