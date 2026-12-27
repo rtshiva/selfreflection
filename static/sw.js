@@ -1,8 +1,16 @@
-const CACHE_NAME = "judgment-app-v2";
+const CACHE_NAME = "judgment-app-v3";
 const SHELL_ASSETS = [
   "/",
   "/static/styles.css",
-  "/static/app.js",
+  "/static/js/main.js",
+  "/static/js/api.js",
+  "/static/js/ui.js",
+  "/static/js/views/think.js",
+  "/static/js/views/due.js",
+  "/static/js/views/history.js",
+  "/static/js/views/habits.js",
+  "/static/js/views/analytics.js",
+  "/static/js/views/principles.js",
   "/static/icons/icon.svg",
   "/manifest.webmanifest",
 ];
@@ -28,7 +36,6 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/api/") || event.request.method !== "GET") {
     return;
   }
-  // Network-first for app shell so updates apply immediately on Windows/macOS/iOS
   event.respondWith(
     fetch(event.request)
       .then((resp) => {

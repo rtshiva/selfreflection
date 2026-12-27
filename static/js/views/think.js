@@ -1,0 +1,568 @@
+import { api, withBusy } from "../api.js";
+import { esc, getSuggestedDomains, setTab, state, toast, todayISO } from "../ui.js";
+
+const CONF_CHIPS = [20, 35, 50, 65, 75, 85, 95];
+const DATE_CHIPS = [
+  { label: "+1d", days: 1 },
+  { label: "+1w", days: 7 },
+  { label: "+2w", days: 14 },
+  { label: "+1m", days: 30 },
+  { label: "+3m", days: 90 },
+];
+
+const FALLBACK_PROMPTS = [
+  "What is the outside-view base rate for similar cases?",
+  "Imagine it is past the review date and this failed badly. Why?",
+  "What concrete evidence would prove you wrong?",
+  "Would you still choose this if you started fresh today?",
+  "Are you overweighting a recent or vivid example?",
+];
+
+export async function renderThink(root) {
+  const [principles, drafts, allRecent] = await Promise.all([
+    api("/api/principles"),
+    api("/api/entries?status=draft"),
+    api("/api/entries"),
+  ]);
+
+  let activeDraft = null;
+  if (state.activeDraftId) {
+    try {
+      activeDraft = await api(`/api/entries/${state.activeDraftId}`);
+      if (activeDraft.is_locked) {
+        activeDraft = null;
+        state.activeDraftId = null;
+        localStorage.removeItem("judgment_active_draft_id");
+      }
+    } catch {
+      state.activeDraftId = null;
+      localStorage.removeItem("judgment_active_draft_id");
+    }
+  }
+
+  const draftBuf = activeDraft ? {} : JSON.parse(localStorage.getItem("judgment_form_draft") || "{}");
+  const entryType = activeDraft?.entry_type || draftBuf.entry_type || "prediction";
+  const currentConf = activeDraft?.initial_confidence ?? draftBuf.initial_confidence ?? 0.65;
+  const currentBase = activeDraft?.base_rate ?? draftBuf.base_rate ?? 0.5;
+  const currentDate = activeDraft?.review_date ?? draftBuf.review_date ?? todayISO(14);
+  const currentDomain = activeDraft?.domain ?? draftBuf.domain ?? "";
+  const domains = getSuggestedDomains(allRecent);
+
+  const hasRigorContent = Boolean(
+    activeDraft?.resolution_criteria ||
+    activeDraft?.premortem_text ||
+    activeDraft?.falsification_trigger ||
+    draftBuf.resolution_criteria ||
+    draftBuf.premortem_text
+  );
+  const openRigor = state.rigorOpen || hasRigorContent;
+  const openScratchpad = state.scratchpadOpen || Boolean(activeDraft?.thought_messages?.length);
+
+  root.innerHTML = `
+    <div class="row space-between" style="margin-bottom:4px;">
+      <h1>${activeDraft ? `Draft #${activeDraft.entry_id}` : "Quick Capture"}</h1>
+      ${
+        drafts.length
+          ? `<select id="draft-picker" style="width:auto; min-height:36px;">
+              <option value="">Drafts (${drafts.length})...</option>
+              ${drafts
+                .map(
+                  (d) =>
+                    `<option value="${d.entry_id}" ${
+                      activeDraft?.entry_id === d.entry_id ? "selected" : ""
+                    }>#${d.entry_id} ${esc(d.statement.slice(0, 28))}</option>`
+                )
+                .join("")}
+            </select>`
+          : ""
+      }
+    </div>
+    <p class="subtitle">Capture fast with one-tap chips. Open rigor or the Monologue scratchpad whenever you want to think deeper.</p>
+
+    <div class="card capture-card">
+      <!-- Segmented Type Switch -->
+      <div class="segmented" role="tablist" aria-label="Entry Type">
+        <button type="button" class="seg-btn ${entryType === "prediction" ? "active" : ""}" data-type="prediction" ${activeDraft ? "disabled" : ""}>Prediction</button>
+        <button type="button" class="seg-btn ${entryType === "decision" ? "active" : ""}" data-type="decision" ${activeDraft ? "disabled" : ""}>Decision</button>
+        <button type="button" class="seg-btn ${entryType === "habit" ? "active" : ""}" data-type="habit" ${activeDraft ? "disabled" : ""}>Habit</button>
+      </div>
+      <input type="hidden" id="f-type" value="${entryType}" />
+
+      <!-- Main Statement -->
+      <label for="f-statement" id="lbl-statement" class="sr-only">Statement</label>
+      <textarea id="f-statement" class="hero-input" placeholder="${
+        entryType === "habit"
+          ? "Optional short title (auto-filled from If–Then below)..."
+          : entryType === "decision"
+          ? "What are you deciding?"
+          : "What do you predict will happen?"
+      }">${esc(activeDraft?.statement ?? draftBuf.statement ?? "")}</textarea>
+
+      <!-- Prediction / Decision Fast Controls -->
+      <div id="pred-dec-fields">
+        <div class="field-group">
+          <div class="row space-between">
+            <label style="margin:0;">Confidence</label>
+            <span class="chip-readout" id="conf-val">${Math.round(currentConf * 100)}%</span>
+          </div>
+          <div class="chip-row" id="conf-chips">
+            ${CONF_CHIPS.map(
+              (pct) =>
+                `<button type="button" class="chip ${Math.round(currentConf * 100) === pct ? "active" : ""}" data-conf="${pct / 100}">${pct}%</button>`
+            ).join("")}
+          </div>
+          <input type="range" id="f-conf" min="0" max="1" step="0.01" value="${currentConf}" />
+        </div>
+
+        <div class="field-group">
+          <div class="row space-between">
+            <label style="margin:0;">Review Date</label>
+            <span class="muted" id="date-readout">${esc(currentDate)}</span>
+          </div>
+          <div class="chip-row" id="date-chips">
+            ${DATE_CHIPS.map((c) => {
+              const iso = todayISO(c.days);
+              return `<button type="button" class="chip ${currentDate === iso ? "active" : ""}" data-date="${iso}">${c.label}</button>`;
+            }).join("")}
+            <input type="date" id="f-review-date" class="chip-date" value="${esc(currentDate)}" aria-label="Custom review date" />
+          </div>
+        </div>
+      </div>
+
+      <!-- Habit Fast Controls -->
+      <div id="habit-fields" class="hidden">
+        <div class="grid-2" style="margin-top:6px;">
+          <div>
+            <label for="f-cue">If (Cue)</label>
+            <input type="text" id="f-cue" placeholder="After morning coffee..." value="${esc(activeDraft?.cue_if ?? draftBuf.cue_if ?? "")}" />
+          </div>
+          <div>
+            <label for="f-action">Then (Action)</label>
+            <input type="text" id="f-action" placeholder="Read 10 pages before checking phone" value="${esc(activeDraft?.action_then ?? draftBuf.action_then ?? "")}" />
+          </div>
+        </div>
+      </div>
+
+      <!-- Domain Chips -->
+      <div class="field-group">
+        <label style="margin:0 0 6px;">Domain <span class="muted" style="font-weight:400;">(optional)</span></label>
+        <div class="chip-row" id="domain-chips">
+          ${domains
+            .map(
+              (d) =>
+                `<button type="button" class="chip ${currentDomain === d ? "active" : ""}" data-domain="${esc(d)}">${esc(d)}</button>`
+            )
+            .join("")}
+          <input type="text" id="f-domain" class="chip-input" placeholder="+ custom" value="${esc(currentDomain)}" aria-label="Custom domain" />
+        </div>
+      </div>
+
+      <!-- Progressive Disclosure: Rigor -->
+      <details id="rigor-details" class="disclosure" ${openRigor ? "open" : ""}>
+        <summary>Add rigor (Criteria, Base Rate, Premortem, Rules)</summary>
+        <div class="disclosure-body">
+          <div id="rigor-pred-only">
+            <label for="f-resolution">Resolution Criteria <span class="muted" style="font-weight:400;">(required to commit a prediction)</span></label>
+            <input type="text" id="f-resolution" placeholder="By ${esc(currentDate)}, [observable fact] is true/false" value="${esc(activeDraft?.resolution_criteria ?? draftBuf.resolution_criteria ?? "")}" />
+
+            <div class="field-group">
+              <div class="row space-between">
+                <label style="margin:0;">Outside-View Base Rate</label>
+                <span class="muted" id="base-val">${Math.round(currentBase * 100)}%</span>
+              </div>
+              <input type="range" id="f-base" min="0" max="1" step="0.01" value="${currentBase}" />
+            </div>
+
+            <label for="f-premortem">Premortem — Assume it failed badly. Why?</label>
+            <textarea id="f-premortem" placeholder="1–3 concrete failure chains...">${esc(activeDraft?.premortem_text ?? draftBuf.premortem_text ?? "")}</textarea>
+
+            <label for="f-falsify">Falsification Trigger</label>
+            <input type="text" id="f-falsify" placeholder="What evidence would prove you wrong?" value="${esc(activeDraft?.falsification_trigger ?? draftBuf.falsification_trigger ?? "")}" />
+          </div>
+
+          ${
+            principles.length
+              ? `<div style="margin-top:10px;">
+                  <label>Apply Relevant Principles</label>
+                  <div class="chip-row">
+                    ${principles
+                      .map(
+                        (p) => `
+                        <label class="chip-check">
+                          <input type="checkbox" class="chk-principle" value="${p.principle_id}" />
+                          <span>${esc(p.principle_text)}</span>
+                        </label>`
+                      )
+                      .join("")}
+                  </div>
+                </div>`
+              : `<p class="muted" style="margin-top:8px;">No principles saved yet. Promote learnings in History or add them in Rules &amp; Data.</p>`
+          }
+        </div>
+      </details>
+
+      <!-- Action Bar -->
+      <div class="row space-between" style="margin-top:16px;">
+        <div class="row">
+          <button type="button" class="btn" id="btn-save-draft">${activeDraft ? "Update Draft" : "Save Draft"}</button>
+          ${activeDraft ? `<button type="button" class="btn" id="btn-new-blank">Start Fresh</button>` : ""}
+          ${activeDraft ? `<button type="button" class="btn btn-danger" id="btn-delete-draft">Delete</button>` : ""}
+        </div>
+        <button type="button" class="btn btn-primary" id="btn-commit">Commit &amp; Lock</button>
+      </div>
+    </div>
+
+    <!-- Progressive Disclosure: Always-Available Monologue Scratchpad -->
+    <details id="scratchpad-details" class="card disclosure" ${openScratchpad ? "open" : ""}>
+      <summary>Think it through first (Self / Critic Scratchpad${activeDraft?.thought_messages?.length ? ` · ${activeDraft.thought_messages.length}` : ""})</summary>
+      <div class="disclosure-body">
+        <div class="row space-between" style="margin-bottom:8px;">
+          <span class="muted">Enter = <b>Self</b> · Ctrl+Enter = <b>Critic</b> · Tap bubble to flip</span>
+          <button type="button" class="btn btn-sm" id="btn-critic-prompt">Drop Critic Prompt</button>
+        </div>
+        <div class="chat-box" id="chat-box">
+          ${
+            activeDraft?.thought_messages?.length
+              ? activeDraft.thought_messages
+                  .map(
+                    (m) => `
+                  <div class="msg ${m.role}" data-mid="${m.message_id}">
+                    <div class="msg-meta">
+                      <span>${m.role === "self" ? "Self" : "Critic"}</span>
+                      <span class="del-msg" data-del="${m.message_id}" title="Delete">&times;</span>
+                    </div>
+                    <div>${esc(m.text)}</div>
+                  </div>`
+                  )
+                  .join("")
+              : `<div class="muted" style="text-align:center;padding:18px;">Argue both sides here. Sending your first message auto-creates a draft.</div>`
+          }
+        </div>
+        <textarea id="msg-input" placeholder="Write a thought or counterargument..."></textarea>
+        <div class="row" style="margin-top:8px;">
+          <button type="button" class="btn btn-ok btn-sm" id="btn-send-self">Send as Self</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-send-critic">Send as Critic</button>
+        </div>
+      </div>
+    </details>
+  `;
+
+  // Wire disclosures so open state persists across re-renders
+  const rigorDetails = document.getElementById("rigor-details");
+  const scratchDetails = document.getElementById("scratchpad-details");
+  rigorDetails.addEventListener("toggle", () => (state.rigorOpen = rigorDetails.open));
+  scratchDetails.addEventListener("toggle", () => (state.scratchpadOpen = scratchDetails.open));
+
+  const typeEl = document.getElementById("f-type");
+  const stmtEl = document.getElementById("f-statement");
+  const predFields = document.getElementById("pred-dec-fields");
+  const habitFields = document.getElementById("habit-fields");
+  const rigorPredOnly = document.getElementById("rigor-pred-only");
+  const baseEl = document.getElementById("f-base");
+  const confEl = document.getElementById("f-conf");
+  const dateEl = document.getElementById("f-review-date");
+  const domainEl = document.getElementById("f-domain");
+
+  const syncTypeUI = () => {
+    const t = typeEl.value;
+    const isHabit = t === "habit";
+    predFields.classList.toggle("hidden", isHabit);
+    rigorPredOnly.classList.toggle("hidden", isHabit);
+    habitFields.classList.toggle("hidden", !isHabit);
+    stmtEl.placeholder = isHabit
+      ? "Optional short title (auto-filled from If–Then below)..."
+      : t === "decision"
+      ? "What are you deciding?"
+      : "What do you predict will happen?";
+  };
+  syncTypeUI();
+
+  root.querySelectorAll(".seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (activeDraft) return;
+      root.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      typeEl.value = btn.dataset.type;
+      syncTypeUI();
+      saveLocalBuffer();
+    });
+  });
+
+  const syncConfChips = () => {
+    const pct = Math.round(Number(confEl.value) * 100);
+    document.getElementById("conf-val").textContent = `${pct}%`;
+    root.querySelectorAll("#conf-chips .chip").forEach((c) => {
+      c.classList.toggle("active", Math.round(Number(c.dataset.conf) * 100) === pct);
+    });
+  };
+  confEl.addEventListener("input", () => {
+    syncConfChips();
+    saveLocalBuffer();
+  });
+  root.querySelectorAll("#conf-chips .chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      confEl.value = chip.dataset.conf;
+      syncConfChips();
+      saveLocalBuffer();
+    });
+  });
+
+  baseEl.addEventListener("input", () => {
+    document.getElementById("base-val").textContent = `${Math.round(Number(baseEl.value) * 100)}%`;
+    saveLocalBuffer();
+  });
+
+  const syncDateChips = () => {
+    const v = dateEl.value;
+    document.getElementById("date-readout").textContent = v || "—";
+    root.querySelectorAll("#date-chips .chip").forEach((c) => {
+      c.classList.toggle("active", c.dataset.date === v);
+    });
+    const resEl = document.getElementById("f-resolution");
+    if (resEl && !resEl.value && v) {
+      resEl.placeholder = `By ${v}, [observable fact] is true/false`;
+    }
+  };
+  dateEl.addEventListener("input", () => {
+    syncDateChips();
+    saveLocalBuffer();
+  });
+  root.querySelectorAll("#date-chips .chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      dateEl.value = chip.dataset.date;
+      syncDateChips();
+      saveLocalBuffer();
+    });
+  });
+
+  const syncDomainChips = () => {
+    const val = domainEl.value.trim();
+    root.querySelectorAll("#domain-chips .chip").forEach((c) => {
+      c.classList.toggle("active", c.dataset.domain === val);
+    });
+  };
+  domainEl.addEventListener("input", () => {
+    syncDomainChips();
+    saveLocalBuffer();
+  });
+  root.querySelectorAll("#domain-chips .chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const next = domainEl.value.trim() === chip.dataset.domain ? "" : chip.dataset.domain;
+      domainEl.value = next;
+      syncDomainChips();
+      saveLocalBuffer();
+    });
+  });
+
+  function collectPayload() {
+    const t = typeEl.value;
+    const cue = document.getElementById("f-cue")?.value.trim() || "";
+    const action = document.getElementById("f-action")?.value.trim() || "";
+    let statement = stmtEl.value.trim();
+    if (t === "habit" && !statement && cue && action) {
+      statement = `If ${cue}, then ${action}`;
+    }
+    return {
+      entry_type: t,
+      domain: domainEl.value.trim() || null,
+      statement,
+      resolution_criteria: t === "habit" ? null : document.getElementById("f-resolution")?.value.trim() || null,
+      base_rate: t === "habit" ? null : Number(baseEl.value),
+      initial_confidence: t === "habit" ? null : Number(confEl.value),
+      premortem_text: t === "habit" ? null : document.getElementById("f-premortem")?.value.trim() || null,
+      falsification_trigger: t === "habit" ? null : document.getElementById("f-falsify")?.value.trim() || null,
+      review_date: t === "habit" ? null : dateEl.value || null,
+      cue_if: t === "habit" ? cue || null : null,
+      action_then: t === "habit" ? action || null : null,
+    };
+  }
+
+  function selectedPrincipleIds() {
+    return Array.from(document.querySelectorAll(".chk-principle:checked")).map((c) => Number(c.value));
+  }
+
+  function saveLocalBuffer() {
+    if (!activeDraft) {
+      localStorage.setItem("judgment_form_draft", JSON.stringify(collectPayload()));
+    }
+  }
+  ["f-statement", "f-resolution", "f-premortem", "f-falsify", "f-cue", "f-action"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("input", saveLocalBuffer);
+  });
+
+  async function ensureDraftId(fallbackStatement = "Untitled thought") {
+    if (activeDraft) return activeDraft.entry_id;
+    const payload = collectPayload();
+    if (!payload.statement) payload.statement = fallbackStatement;
+    const created = await api("/api/entries", {
+      method: "POST",
+      body: JSON.stringify({ ...payload, commit_now: false }),
+    });
+    localStorage.removeItem("judgment_form_draft");
+    state.activeDraftId = created.entry_id;
+    localStorage.setItem("judgment_active_draft_id", String(created.entry_id));
+    activeDraft = created;
+    return created.entry_id;
+  }
+
+  document.getElementById("draft-picker")?.addEventListener("change", (e) => {
+    const val = Number(e.target.value);
+    if (val) {
+      state.activeDraftId = val;
+      localStorage.setItem("judgment_active_draft_id", String(val));
+      renderThink(root);
+    }
+  });
+
+  document.getElementById("btn-new-blank")?.addEventListener("click", () => {
+    state.activeDraftId = null;
+    state.rigorOpen = false;
+    state.scratchpadOpen = false;
+    localStorage.removeItem("judgment_active_draft_id");
+    localStorage.removeItem("judgment_form_draft");
+    renderThink(root);
+  });
+
+  document.getElementById("btn-delete-draft")?.addEventListener("click", (e) =>
+    withBusy(e.currentTarget, async () => {
+      if (!confirm(`Delete draft #${activeDraft.entry_id}? This cannot be undone.`)) return;
+      await api(`/api/entries/${activeDraft.entry_id}`, { method: "DELETE" });
+      state.activeDraftId = null;
+      localStorage.removeItem("judgment_active_draft_id");
+      localStorage.removeItem("judgment_form_draft");
+      toast("Draft deleted");
+      renderThink(root);
+    })
+  );
+
+  document.getElementById("btn-save-draft").addEventListener("click", (e) =>
+    withBusy(e.currentTarget, async () => {
+      const payload = collectPayload();
+      let res;
+      if (activeDraft) {
+        const { entry_type, ...patch } = payload;
+        res = await api(`/api/entries/${activeDraft.entry_id}`, {
+          method: "PATCH",
+          body: JSON.stringify(patch),
+        });
+      } else {
+        res = await api("/api/entries", {
+          method: "POST",
+          body: JSON.stringify({ ...payload, commit_now: false }),
+        });
+        localStorage.removeItem("judgment_form_draft");
+      }
+      for (const pid of selectedPrincipleIds()) {
+        await api(`/api/entries/${res.entry_id}/principles/${pid}`, { method: "POST" });
+      }
+      state.activeDraftId = res.entry_id;
+      localStorage.setItem("judgment_active_draft_id", String(res.entry_id));
+      toast("Draft saved");
+      renderThink(root);
+    })
+  );
+
+  document.getElementById("btn-commit").addEventListener("click", (e) =>
+    withBusy(e.currentTarget, async () => {
+      const payload = collectPayload();
+      if (!payload.statement) {
+        stmtEl.focus();
+        stmtEl.classList.add("pulse-warn");
+        setTimeout(() => stmtEl.classList.remove("pulse-warn"), 900);
+        toast("Enter a statement first", true);
+        return;
+      }
+      if (payload.entry_type === "prediction" && !payload.resolution_criteria) {
+        rigorDetails.open = true;
+        state.rigorOpen = true;
+        const resEl = document.getElementById("f-resolution");
+        resEl?.focus();
+        resEl?.classList.add("pulse-warn");
+        setTimeout(() => resEl?.classList.remove("pulse-warn"), 900);
+        toast("Add resolution criteria to lock this prediction", true);
+        return;
+      }
+      let eid;
+      if (activeDraft) {
+        const { entry_type, ...patch } = payload;
+        await api(`/api/entries/${activeDraft.entry_id}`, {
+          method: "PATCH",
+          body: JSON.stringify(patch),
+        });
+        await api(`/api/entries/${activeDraft.entry_id}/commit`, { method: "POST" });
+        eid = activeDraft.entry_id;
+      } else {
+        const created = await api("/api/entries", {
+          method: "POST",
+          body: JSON.stringify({ ...payload, commit_now: true }),
+        });
+        eid = created.entry_id;
+      }
+      for (const pid of selectedPrincipleIds()) {
+        await api(`/api/entries/${eid}/principles/${pid}`, { method: "POST" });
+      }
+      state.activeDraftId = null;
+      state.rigorOpen = false;
+      state.scratchpadOpen = false;
+      localStorage.removeItem("judgment_active_draft_id");
+      localStorage.removeItem("judgment_form_draft");
+      toast("Committed & locked");
+      setTab(payload.entry_type === "habit" ? "habits" : "due");
+    })
+  );
+
+  // Scratchpad actions (auto-creates draft on first message!)
+  const msgInput = document.getElementById("msg-input");
+  const sendMsg = async (role, textOverride, btn) => {
+    const text = (textOverride ?? msgInput.value).trim();
+    if (!text) return;
+    const run = async () => {
+      const eid = await ensureDraftId(role === "self" ? text.slice(0, 80) : "Untitled thought");
+      await api(`/api/entries/${eid}/messages`, {
+        method: "POST",
+        body: JSON.stringify({ role, text }),
+      });
+      state.scratchpadOpen = true;
+      renderThink(root);
+    };
+    if (btn) await withBusy(btn, run);
+    else {
+      try { await run(); } catch (err) { toast(err.message, true); }
+    }
+  };
+
+  document.getElementById("btn-send-self").addEventListener("click", (e) => sendMsg("self", null, e.currentTarget));
+  document.getElementById("btn-send-critic").addEventListener("click", (e) => sendMsg("critic", null, e.currentTarget));
+  document.getElementById("btn-critic-prompt").addEventListener("click", (e) => {
+    const pool = state.meta?.bias_questions?.map((q) => q.question) || FALLBACK_PROMPTS;
+    const q = pool[state.criticPromptIdx % pool.length];
+    state.criticPromptIdx += 1;
+    sendMsg("critic", q, e.currentTarget);
+  });
+
+  msgInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      sendMsg(e.ctrlKey || e.metaKey ? "critic" : "self");
+    }
+  });
+
+  root.querySelectorAll(".msg").forEach((el) => {
+    el.addEventListener("click", async (e) => {
+      try {
+        if (e.target.dataset.del) {
+          e.stopPropagation();
+          await api(`/api/messages/${e.target.dataset.del}`, { method: "DELETE" });
+          renderThink(root);
+          return;
+        }
+        await api(`/api/messages/${el.dataset.mid}/toggle`, { method: "POST" });
+        renderThink(root);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+  });
+
+  const chatBox = document.getElementById("chat-box");
+  if (chatBox) chatBox.scrollTop = chatBox.scrollHeight;
+}
