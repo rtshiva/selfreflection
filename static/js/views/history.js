@@ -68,22 +68,28 @@ export async function renderHistory(root) {
   });
   let st;
   document.getElementById("h-search").addEventListener("input", (e) => {
+    const pos = e.target.selectionStart;
     clearTimeout(st);
-    st = setTimeout(() => {
+    st = setTimeout(async () => {
       state.historySearch = e.target.value;
-      renderHistory(root);
+      await renderHistory(root);
+      const next = document.getElementById("h-search");
+      if (next) {
+        next.focus();
+        try { next.setSelectionRange(pos, pos); } catch {}
+      }
     }, 250);
   });
 
   root.querySelectorAll(".card[data-hist]").forEach((card) => {
     const eid = Number(card.dataset.hist);
     const detailEl = card.querySelector(".hist-detail");
-    card.querySelector(".btn-expand-hist").addEventListener("click", async () => {
-      if (!detailEl.classList.contains("hidden")) {
-        detailEl.classList.add("hidden");
-        return;
-      }
-      try {
+    card.querySelector(".btn-expand-hist").addEventListener("click", (e) =>
+      withBusy(e.currentTarget, async () => {
+        if (!detailEl.classList.contains("hidden")) {
+          detailEl.classList.add("hidden");
+          return;
+        }
         const d = await api(`/api/entries/${eid}`);
         detailEl.innerHTML = `
           <div class="divider"></div>
@@ -129,9 +135,7 @@ export async function renderHistory(root) {
             toast("Principle created & linked");
           })
         );
-      } catch (err) {
-        toast(err.message, true);
-      }
-    });
+      })
+    );
   });
 }

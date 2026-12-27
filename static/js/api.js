@@ -24,11 +24,18 @@ export async function api(path, opts = {}, _retried = false) {
   return ct.includes("application/json") ? res.json() : res.text();
 }
 
-export async function downloadExport(url, filename) {
+export async function downloadExport(url, filename, _retried = false) {
   try {
     const pin = localStorage.getItem("judgment_pin");
     const headers = pin ? { "X-Judgment-Pin": pin } : {};
     const res = await fetch(url, { headers });
+    if (res.status === 401 && !_retried) {
+      const entered = prompt("Enter LAN PIN:");
+      if (entered) {
+        localStorage.setItem("judgment_pin", entered);
+        return downloadExport(url, filename, true);
+      }
+    }
     if (!res.ok) throw new Error(`Export failed (${res.status})`);
     const blob = await res.blob();
     const a = document.createElement("a");

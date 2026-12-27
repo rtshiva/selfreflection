@@ -23,7 +23,7 @@ export async function renderPrinciples(root) {
           ? principles
               .map(
                 (p) => `
-            <div class="row space-between" style="padding:8px 0;border-bottom:1px solid var(--border);" data-pid="${p.principle_id}">
+            <div class="row space-between" style="padding:8px 0;border-bottom:1px solid var(--border);" data-pid="${p.principle_id}" data-ptext="${esc(p.principle_text)}">
               <div>
                 <b>${esc(p.principle_text)}</b>
                 <div class="muted">${p.domain ? esc(p.domain) + " · " : ""}Applied ${p.times_applied}x</div>
@@ -78,8 +78,8 @@ export async function renderPrinciples(root) {
     const pid = Number(row.dataset.pid);
     row.querySelector(".btn-edit-p").addEventListener("click", (e) =>
       withBusy(e.currentTarget, async () => {
-        const nextText = prompt("Edit principle text:");
-        if (!nextText) return;
+        const nextText = prompt("Edit principle text:", row.dataset.ptext || "");
+        if (!nextText || !nextText.trim()) return;
         await api(`/api/principles/${pid}`, {
           method: "PATCH",
           body: JSON.stringify({ principle_text: nextText }),
@@ -112,8 +112,10 @@ export async function renderPrinciples(root) {
     downloadExport("/api/export/json", "judgment_archive.json")
   );
   document.getElementById("inp-import-json").addEventListener("change", async (e) => {
-    const file = e.target.files?.[0];
+    const input = e.target;
+    const file = input.files?.[0];
     if (!file) return;
+    input.disabled = true;
     try {
       const text = await file.text();
       const parsed = JSON.parse(text);
@@ -122,6 +124,9 @@ export async function renderPrinciples(root) {
       renderPrinciples(root);
     } catch (err) {
       toast(err.message, true);
+    } finally {
+      input.disabled = false;
+      input.value = "";
     }
   });
   document.getElementById("btn-clear-pin").addEventListener("click", () => {

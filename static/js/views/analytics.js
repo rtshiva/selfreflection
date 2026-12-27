@@ -151,10 +151,16 @@ export async function renderAnalytics(root) {
 
   let t;
   document.getElementById("a-domain").addEventListener("input", (e) => {
+    const pos = e.target.selectionStart;
     clearTimeout(t);
-    t = setTimeout(() => {
+    t = setTimeout(async () => {
       state.analyticsDomain = e.target.value.trim();
-      renderAnalytics(root);
+      await renderAnalytics(root);
+      const next = document.getElementById("a-domain");
+      if (next) {
+        next.focus();
+        try { next.setSelectionRange(pos, pos); } catch {}
+      }
     }, 300);
   });
 }

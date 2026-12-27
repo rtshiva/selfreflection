@@ -241,6 +241,14 @@ def delete_draft_entry(entry_id: int) -> bool:
     """Explicitly remove a draft entry and its child rows in a single transaction."""
     conn = get_connection()
     try:
+        row = conn.execute(
+            "SELECT is_locked FROM entries WHERE entry_id = ?",
+            (entry_id,),
+        ).fetchone()
+        if not row or row["is_locked"] == 1:
+            return False
+        # Preserve llm_logs audit trail while detaching FK to the deleted draft
+        conn.execute("UPDATE llm_logs SET entry_id = NULL WHERE entry_id = ?", (entry_id,))
         for table in (
             "thought_messages",
             "assumptions",
@@ -259,6 +267,9 @@ def delete_draft_entry(entry_id: int) -> bool:
         )
         conn.commit()
         return cur.rowcount > 0
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -754,31 +765,55 @@ def export_all_data() -> dict[str, Any]:
     }
 
 
+def _validate_import_payload(payload: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    if not isinstance(payload, dict):
+        raise ValueError("Import payload must be a JSON object")
+    principles = payload.get("principles", [])
+    entries = payload.get("entries", [])
+    if not isinstance(principles, list) or not isinstance(entries, list):
+        raise ValueError("'principles' and 'entries' must be JSON arrays")
+    for p in principles:
+        if not isinstance(p, dict) or not isinstance(p.get("principle_text"), str) or not p["principle_text"].strip():
+            raise ValueError("Each principle must be an object with non-empty 'principle_text'")
+    for e in entries:
+        if not isinstance(e, dict):
+            raise ValueError("Each entry must be a JSON object")
+        if e.get("entry_type") not in ("prediction", "decision", "habit"):
+            raise ValueError(f"Invalid entry_type in import: {e.get('entry_type')}")
+        if not isinstance(e.get("statement"), str) or not e["statement"].strip():
+            raise ValueError("Each entry must have a non-empty 'statement'")
+    return principles, entries
+
+
 def import_all_data(payload: dict[str, Any]) -> dict[str, int]:
-    """Import a JSON archive produced by export_all_data(), creating a pre-import backup first."""
+    """Import a JSON archive produced by export_all_data(), validating BEFORE backup."""
+    principles, entries = _validate_import_payload(payload)
     backup_db(prefix="app_pre_import", prune=False)
     conn = get_connection()
-    stats = {"entries_imported": 0, "principles_imported": 0}
+    stats = {"entries_imported": 0, "principles_imported": 0, "skipped_principle_links": 0}
     principle_map: dict[int, int] = {}
     try:
-        for p in payload.get("principles", []):
+        for p in principles:
+            times_applied = p.get("times_applied")
             cur = conn.execute(
                 """
                 INSERT INTO principles (principle_text, domain, created_at, times_applied)
                 VALUES (?, ?, ?, ?)
                 """,
                 (
-                    p["principle_text"],
+                    p["principle_text"].strip(),
                     p.get("domain"),
                     p.get("created_at") or utc_now_iso(),
-                    p.get("times_applied", 0),
+                    0 if times_applied is None else int(times_applied),
                 ),
             )
             if p.get("principle_id") is not None:
                 principle_map[int(p["principle_id"])] = int(cur.lastrowid)
             stats["principles_imported"] += 1
 
-        for e in payload.get("entries", []):
+        for e in entries:
+            is_locked_raw = e.get("is_locked")
+            is_locked = 0 if is_locked_raw is None else int(bool(is_locked_raw))
             cur = conn.execute(
                 """
                 INSERT INTO entries (
@@ -789,42 +824,42 @@ def import_all_data(payload: dict[str, Any]) -> dict[str, int]:
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    e["entry_type"], e.get("domain"), e["statement"], e.get("resolution_criteria"),
+                    e["entry_type"], e.get("domain"), e["statement"].strip(), e.get("resolution_criteria"),
                     e.get("base_rate"), e.get("initial_confidence"), e.get("premortem_text"),
                     e.get("falsification_trigger"), e.get("cue_if"), e.get("action_then"),
                     e.get("created_at") or utc_now_iso(), e.get("committed_at"), e.get("review_date"),
-                    e.get("status", "draft"), int(e.get("is_locked", 0)),
+                    e.get("status") or "draft", is_locked,
                 ),
             )
             new_eid = int(cur.lastrowid)
             stats["entries_imported"] += 1
 
-            for m in e.get("thought_messages", []):
+            for m in (e.get("thought_messages") or []):
                 conn.execute(
                     "INSERT INTO thought_messages (entry_id, role, text, created_at) VALUES (?, ?, ?, ?)",
                     (new_eid, m["role"], m["text"], m.get("created_at") or utc_now_iso()),
                 )
-            for u in e.get("confidence_updates", []):
+            for u in (e.get("confidence_updates") or []):
                 conn.execute(
                     "INSERT INTO confidence_updates (entry_id, new_confidence, reason, updated_at) VALUES (?, ?, ?, ?)",
                     (new_eid, u["new_confidence"], u["reason"], u.get("updated_at") or utc_now_iso()),
                 )
-            for a in e.get("amendments", []):
+            for a in (e.get("amendments") or []):
                 conn.execute(
                     "INSERT INTO amendments (entry_id, target_field, note, reason, amended_at) VALUES (?, ?, ?, ?, ?)",
                     (new_eid, a["target_field"], a["note"], a["reason"], a.get("amended_at") or utc_now_iso()),
                 )
-            for asm in e.get("assumptions", []):
+            for asm in (e.get("assumptions") or []):
                 conn.execute(
                     "INSERT INTO assumptions (entry_id, assumption_text, confidence) VALUES (?, ?, ?)",
                     (new_eid, asm["assumption_text"], asm.get("confidence")),
                 )
-            for rsn in e.get("reasons", []):
+            for rsn in (e.get("reasons") or []):
                 conn.execute(
                     "INSERT INTO reasons (entry_id, reason_text, weight) VALUES (?, ?, ?)",
                     (new_eid, rsn["reason_text"], rsn.get("weight")),
                 )
-            for bc in e.get("bias_checks", []):
+            for bc in (e.get("bias_checks") or []):
                 conn.execute(
                     "INSERT INTO bias_checks (entry_id, bias_type, question, user_response, note) VALUES (?, ?, ?, ?, ?)",
                     (new_eid, bc["bias_type"], bc["question"], bc["user_response"], bc.get("note")),
@@ -844,24 +879,30 @@ def import_all_data(payload: dict[str, Any]) -> dict[str, int]:
                         rev.get("surprise_level"), rev.get("reviewed_at") or utc_now_iso(),
                     ),
                 )
-            for hl in e.get("habit_logs", []):
+            for hl in (e.get("habit_logs") or []):
+                completed = 0 if hl.get("completed") is None else int(bool(hl["completed"]))
                 conn.execute(
                     "INSERT OR IGNORE INTO habit_logs (entry_id, log_date, completed, note) VALUES (?, ?, ?, ?)",
-                    (new_eid, hl["log_date"], int(hl["completed"]), hl.get("note")),
+                    (new_eid, hl["log_date"], completed, hl.get("note")),
                 )
-            for lrn in e.get("learnings", []):
+            for lrn in (e.get("learnings") or []):
                 conn.execute(
                     "INSERT INTO learnings (entry_id, learning_text, category, created_at) VALUES (?, ?, ?, ?)",
                     (new_eid, lrn["learning_text"], lrn.get("category"), lrn.get("created_at") or utc_now_iso()),
                 )
-            for lp in e.get("principles", []):
+            for lp in (e.get("principles") or []):
                 old_pid = lp.get("principle_id")
                 if old_pid is not None and int(old_pid) in principle_map:
                     conn.execute(
                         "INSERT OR IGNORE INTO principle_links (entry_id, principle_id) VALUES (?, ?)",
                         (new_eid, principle_map[int(old_pid)]),
                     )
+                else:
+                    stats["skipped_principle_links"] += 1
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
     return stats

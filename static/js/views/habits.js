@@ -22,7 +22,7 @@ function last7Days() {
 export async function renderHabits(root) {
   const today = todayISO();
   const days = last7Days();
-  const habits = await api(`/api/entries?entry_type=habit&today=${today}`);
+  const habits = await api(`/api/entries?entry_type=habit&status=open&today=${today}`);
 
   root.innerHTML = `
     <h1>Habits</h1>

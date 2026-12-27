@@ -40,7 +40,17 @@ export async function renderThink(root) {
     }
   }
 
-  const draftBuf = activeDraft ? {} : JSON.parse(localStorage.getItem("judgment_form_draft") || "{}");
+  let draftBuf = {};
+  if (!activeDraft) {
+    try {
+      draftBuf = JSON.parse(localStorage.getItem("judgment_form_draft") || "{}");
+      if (!draftBuf || typeof draftBuf !== "object") draftBuf = {};
+    } catch {
+      draftBuf = {};
+      localStorage.removeItem("judgment_form_draft");
+    }
+  }
+  const linkedPrincipleIds = new Set((activeDraft?.principles || []).map((lp) => lp.principle_id));
   const entryType = activeDraft?.entry_type || draftBuf.entry_type || "prediction";
   const currentConf = activeDraft?.initial_confidence ?? draftBuf.initial_confidence ?? 0.65;
   const currentBase = activeDraft?.base_rate ?? draftBuf.base_rate ?? 0.5;
@@ -189,7 +199,7 @@ export async function renderThink(root) {
                       .map(
                         (p) => `
                         <label class="chip-check">
-                          <input type="checkbox" class="chk-principle" value="${p.principle_id}" />
+                          <input type="checkbox" class="chk-principle" value="${p.principle_id}" ${linkedPrincipleIds.has(p.principle_id) ? "checked" : ""} />
                           <span>${esc(p.principle_text)}</span>
                         </label>`
                       )
@@ -510,23 +520,77 @@ export async function renderThink(root) {
     })
   );
 
-  // Scratchpad actions (auto-creates draft on first message!)
+  // Scratchpad actions: update ONLY #chat-box so unsaved form edits are never wiped!
+  const chatBox = document.getElementById("chat-box");
+  const bindMessageClicks = () => {
+    chatBox.querySelectorAll(".msg").forEach((el) => {
+      el.addEventListener("click", async (e) => {
+        try {
+          if (e.target.dataset.del) {
+            e.stopPropagation();
+            await api(`/api/messages/${e.target.dataset.del}`, { method: "DELETE" });
+          } else {
+            await api(`/api/messages/${el.dataset.mid}/toggle`, { method: "POST" });
+          }
+          await refreshChatOnly();
+        } catch (err) {
+          toast(err.message, true);
+        }
+      });
+    });
+  };
+
+  const refreshChatOnly = async () => {
+    if (!activeDraft) return;
+    const fresh = await api(`/api/entries/${activeDraft.entry_id}`);
+    activeDraft.thought_messages = fresh.thought_messages;
+    chatBox.innerHTML = activeDraft.thought_messages.length
+      ? activeDraft.thought_messages
+          .map(
+            (m) => `
+          <div class="msg ${m.role}" data-mid="${m.message_id}">
+            <div class="msg-meta">
+              <span>${m.role === "self" ? "Self" : "Critic"}</span>
+              <span class="del-msg" data-del="${m.message_id}" title="Delete">&times;</span>
+            </div>
+            <div>${esc(m.text)}</div>
+          </div>`
+          )
+          .join("")
+      : `<div class="muted" style="text-align:center;padding:18px;">Argue both sides here. Sending your first message auto-creates a draft.</div>`;
+    bindMessageClicks();
+    chatBox.scrollTop = chatBox.scrollHeight;
+  };
+
   const msgInput = document.getElementById("msg-input");
+  let sendingMsg = false;
   const sendMsg = async (role, textOverride, btn) => {
     const text = (textOverride ?? msgInput.value).trim();
-    if (!text) return;
-    const run = async () => {
+    if (!text || sendingMsg) return;
+    sendingMsg = true;
+    msgInput.disabled = true;
+    if (btn) btn.disabled = true;
+    try {
+      const hadDraft = Boolean(activeDraft);
       const eid = await ensureDraftId(role === "self" ? text.slice(0, 80) : "Untitled thought");
       await api(`/api/entries/${eid}/messages`, {
         method: "POST",
         body: JSON.stringify({ role, text }),
       });
+      if (!textOverride) msgInput.value = "";
       state.scratchpadOpen = true;
-      renderThink(root);
-    };
-    if (btn) await withBusy(btn, run);
-    else {
-      try { await run(); } catch (err) { toast(err.message, true); }
+      if (hadDraft) {
+        await refreshChatOnly();
+      } else {
+        await renderThink(root);
+      }
+    } catch (err) {
+      toast(err.message || "Failed to send message", true);
+    } finally {
+      sendingMsg = false;
+      const curInput = document.getElementById("msg-input");
+      if (curInput) curInput.disabled = false;
+      if (btn) btn.disabled = false;
     }
   };
 
@@ -546,23 +610,6 @@ export async function renderThink(root) {
     }
   });
 
-  root.querySelectorAll(".msg").forEach((el) => {
-    el.addEventListener("click", async (e) => {
-      try {
-        if (e.target.dataset.del) {
-          e.stopPropagation();
-          await api(`/api/messages/${e.target.dataset.del}`, { method: "DELETE" });
-          renderThink(root);
-          return;
-        }
-        await api(`/api/messages/${el.dataset.mid}/toggle`, { method: "POST" });
-        renderThink(root);
-      } catch (err) {
-        toast(err.message, true);
-      }
-    });
-  });
-
-  const chatBox = document.getElementById("chat-box");
+  bindMessageClicks();
   if (chatBox) chatBox.scrollTop = chatBox.scrollHeight;
 }

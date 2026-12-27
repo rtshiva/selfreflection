@@ -166,13 +166,15 @@ export async function renderDue(root) {
     );
     card.querySelector(".btn-rev")?.addEventListener("click", (e) =>
       withBusy(e.currentTarget, async () => {
+        const pqRaw = card.querySelector(".rev-pq").value;
+        const surpRaw = card.querySelector(".rev-surp").value;
         await api(`/api/entries/${eid}/review`, {
           method: "POST",
           body: JSON.stringify({
             resolution: card.querySelector(".rev-res").value || null,
             subjective_outcome: card.querySelector(".rev-out").value || null,
-            process_quality: Number(card.querySelector(".rev-pq").value),
-            surprise_level: Number(card.querySelector(".rev-surp").value),
+            process_quality: pqRaw === "" ? null : Number(pqRaw),
+            surprise_level: surpRaw === "" ? null : Number(surpRaw),
             actual_result: card.querySelector(".rev-actual").value || null,
           }),
         });
@@ -182,10 +184,11 @@ export async function renderDue(root) {
     );
     card.querySelector(".btn-arch")?.addEventListener("click", (e) =>
       withBusy(e.currentTarget, async () => {
-        const reason = prompt("Reason for archiving (optional):") || null;
+        const reason = prompt("Reason for archiving (optional):");
+        if (reason === null) return;
         await api(`/api/entries/${eid}/archive`, {
           method: "POST",
-          body: JSON.stringify({ reason }),
+          body: JSON.stringify({ reason: reason.trim() || null }),
         });
         toast("Entry archived");
         renderDue(root);

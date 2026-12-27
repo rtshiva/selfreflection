@@ -1,7 +1,7 @@
 """One-off migration script: import legacy thinking_app SQLite DB into the new schema.
 
 Usage:
-    python scripts/import_legacy_db.py legacy_backup/thinking_app_app.db
+    python scripts/import_legacy_db.py legacy_backup/thinking_app_app.db [--force]
 """
 import sqlite3
 import sys
@@ -9,15 +9,29 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from backend.db.repository import get_connection, init_db, utc_now_iso
+from backend.db.repository import backup_db, get_connection, init_db, utc_now_iso
 
 
-def migrate(legacy_path: Path, target_path: Path | None = None) -> dict[str, int]:
+def migrate(legacy_path: Path, target_path: Path | None = None, force: bool = False) -> dict[str, int]:
     if not legacy_path.exists():
         raise FileNotFoundError(f"Legacy DB not found: {legacy_path}")
 
     dest = init_db(target_path)
-    src = sqlite3.connect(str(legacy_path))
+    dst = get_connection(dest)
+    try:
+        existing_count = dst.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
+    finally:
+        dst.close()
+
+    if existing_count > 0 and not force:
+        raise RuntimeError(
+            f"Target DB already contains {existing_count} entries. "
+            "Pass --force to import anyway (a permanent backup will be created first)."
+        )
+    if existing_count > 0:
+        backup_db(dest, prefix="app_pre_legacy", prune=False)
+
+    src = sqlite3.connect(f"file:{legacy_path.resolve()}?mode=ro", uri=True)
     src.row_factory = sqlite3.Row
     dst = get_connection(dest)
 
@@ -30,6 +44,7 @@ def migrate(legacy_path: Path, target_path: Path | None = None) -> dict[str, int
             r = dict(row)
             status = r.get("status") or "open"
             is_locked = 1 if status in ("open", "reviewed") else 0
+            created_at = r.get("created_at") or utc_now_iso()
             cur = dst.execute(
                 """
                 INSERT INTO entries (
@@ -41,8 +56,8 @@ def migrate(legacy_path: Path, target_path: Path | None = None) -> dict[str, int
                     r["entry_type"],
                     r["statement"],
                     r.get("confidence"),
-                    r["created_at"],
-                    r["created_at"] if is_locked else None,
+                    created_at,
+                    created_at if is_locked else None,
                     r.get("review_date"),
                     status,
                     is_locked,
@@ -65,7 +80,14 @@ def migrate(legacy_path: Path, target_path: Path | None = None) -> dict[str, int
                     entry_id, resolution, subjective_outcome, actual_result, surprise_level, reviewed_at
                 ) VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (new_eid, resolution, subj, r.get("actual_result"), r.get("surprise_level"), r["reviewed_at"]),
+                (
+                    new_eid,
+                    resolution,
+                    subj,
+                    r.get("actual_result"),
+                    r.get("surprise_level"),
+                    r.get("reviewed_at") or utc_now_iso(),
+                ),
             )
             stats["reviews"] += 1
 
@@ -79,7 +101,7 @@ def migrate(legacy_path: Path, target_path: Path | None = None) -> dict[str, int
                 INSERT INTO bias_checks (entry_id, bias_type, question, user_response, note)
                 VALUES (?, ?, ?, ?, ?)
                 """,
-                (new_eid, r["bias_type"], r["question"], r["user_response"], r.get("note")),
+                (new_eid, r["bias_type"], r["question"], r.get("user_response"), r.get("note")),
             )
             stats["bias_checks"] += 1
 
@@ -90,7 +112,12 @@ def migrate(legacy_path: Path, target_path: Path | None = None) -> dict[str, int
                 INSERT INTO principles (principle_text, domain, created_at, times_applied)
                 VALUES (?, ?, ?, ?)
                 """,
-                (r["principle_text"], r.get("domain"), r.get("created_at") or utc_now_iso(), r.get("times_applied") or 0),
+                (
+                    r["principle_text"],
+                    r.get("domain"),
+                    r.get("created_at") or utc_now_iso(),
+                    r.get("times_applied") or 0,
+                ),
             )
             principle_map[r["principle_id"]] = int(cur.lastrowid)
             stats["principles"] += 1
@@ -107,6 +134,9 @@ def migrate(legacy_path: Path, target_path: Path | None = None) -> dict[str, int
                 stats["principle_links"] += 1
 
         dst.commit()
+    except Exception:
+        dst.rollback()
+        raise
     finally:
         src.close()
         dst.close()
@@ -115,8 +145,10 @@ def migrate(legacy_path: Path, target_path: Path | None = None) -> dict[str, int
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        print("Usage: python scripts/import_legacy_db.py <path-to-legacy-app.db>")
+    args = [a for a in sys.argv[1:] if a != "--force"]
+    force = "--force" in sys.argv[1:]
+    if not args:
+        print("Usage: python scripts/import_legacy_db.py <path-to-legacy-app.db> [--force]")
         sys.exit(1)
-    result = migrate(Path(sys.argv[1]))
+    result = migrate(Path(args[0]), force=force)
     print("Migration complete:", result)

@@ -1,4 +1,4 @@
-const CACHE_NAME = "judgment-app-v4";
+const CACHE_NAME = "judgment-app-v5";
 const SHELL_ASSETS = [
   "/",
   "/static/styles.css",

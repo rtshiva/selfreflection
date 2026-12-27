@@ -1,8 +1,9 @@
+from datetime import date
 from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse, PlainTextResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from backend.analytics.queries import analytics_dashboard, habit_stats
 from backend.config import get_db_path
@@ -42,6 +43,16 @@ ISO_DATE_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
 
 # ---------------- Schemas ----------------
 
+def _check_calendar_date(val: Optional[str]) -> Optional[str]:
+    if val is None:
+        return None
+    try:
+        date.fromisoformat(val)
+    except ValueError as exc:
+        raise ValueError(f"Invalid calendar date: {val}") from exc
+    return val
+
+
 class EntryCreate(BaseModel):
     entry_type: str = Field(..., pattern="^(prediction|decision|habit)$")
     statement: str
@@ -56,6 +67,11 @@ class EntryCreate(BaseModel):
     review_date: Optional[str] = Field(default=None, pattern=ISO_DATE_PATTERN)
     commit_now: bool = False
 
+    @field_validator("review_date")
+    @classmethod
+    def validate_review_date(cls, v: Optional[str]) -> Optional[str]:
+        return _check_calendar_date(v)
+
 
 class EntryPatch(BaseModel):
     domain: Optional[str] = None
@@ -68,6 +84,11 @@ class EntryPatch(BaseModel):
     cue_if: Optional[str] = None
     action_then: Optional[str] = None
     review_date: Optional[str] = Field(default=None, pattern=ISO_DATE_PATTERN)
+
+    @field_validator("review_date")
+    @classmethod
+    def validate_review_date(cls, v: Optional[str]) -> Optional[str]:
+        return _check_calendar_date(v)
 
 
 class ArchivePayload(BaseModel):
@@ -120,6 +141,13 @@ class HabitLogCreate(BaseModel):
     completed: bool
     note: Optional[str] = None
 
+    @field_validator("log_date")
+    @classmethod
+    def validate_log_date(cls, v: str) -> str:
+        res = _check_calendar_date(v)
+        assert res is not None
+        return res
+
 
 class LearningCreate(BaseModel):
     learning_text: str
@@ -171,6 +199,11 @@ def list_entries(
     search: Optional[str] = Query(default=None),
     today: Optional[str] = Query(default=None, pattern=ISO_DATE_PATTERN),
 ) -> list[dict[str, Any]]:
+    if today is not None:
+        try:
+            date.fromisoformat(today)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid calendar date for 'today': {today}") from exc
     rows = repository.list_entries(status=status, entry_type=entry_type, domain=domain, search=search)
     for r in rows:
         if r["entry_type"] == "habit":
