@@ -2,7 +2,8 @@ import math
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from backend.db.repository import get_connection
+from backend.analytics.calibration import counterfactual_replay, predict_twin, principle_impact
+from backend.db.repository import get_connection, get_principles
 
 LOG_EPS = 1e-6
 
@@ -586,6 +587,16 @@ def calibration_assist(
         ref_scope = "overall"
 
     ref_n = len(ref_rows)
+    twin_history = [
+        {
+            "confidence": _effective_conf(r),
+            "outcome": 1.0 if r["resolution"] == "true" else 0.0,
+            "domain": r["domain"],
+        }
+        for r in overall_rows
+    ]
+    twin_info = predict_twin(twin_history, confidence, domain=clean_domain)
+
     if ref_n < min_samples:
         return {
             "sufficient_data": False,
@@ -595,6 +606,7 @@ def calibration_assist(
             "historical_base_rate": None,
             "band_match": None,
             "nudges": [],
+            "twin": twin_info,
         }
 
     true_count = sum(1 for r in ref_rows if r["resolution"] == "true")
@@ -682,6 +694,44 @@ def calibration_assist(
         "overall_gap": overall_gap,
         "band_match": band_match,
         "nudges": nudges,
+        "twin": twin_info,
+    }
+
+
+def counterfactual_dashboard(domain: str | None = None) -> dict[str, Any]:
+    raw_rows = _fetch_scored_entries(domain)
+    prepared: list[dict[str, Any]] = []
+    for r in raw_rows:
+        outcome = 1.0 if r["resolution"] == "true" else 0.0 if r["resolution"] == "false" else None
+        conf = _effective_conf(r) if r["initial_confidence"] is not None else None
+        prepared.append(
+            {
+                "entry_id": r["entry_id"],
+                "domain": r["domain"],
+                "confidence": conf,
+                "outcome": outcome,
+                "process_quality": r["process_quality"],
+                "reviewed_at": r["reviewed_at"],
+            }
+        )
+
+    replay = counterfactual_replay(prepared)
+
+    conn = get_connection()
+    try:
+        links = conn.execute("SELECT entry_id, principle_id FROM principle_links").fetchall()
+    finally:
+        conn.close()
+    link_map: dict[int, set[int]] = {}
+    for row in links:
+        link_map.setdefault(int(row["entry_id"]), set()).add(int(row["principle_id"]))
+
+    principles = get_principles()
+    impact = principle_impact(prepared, principles, link_map)
+    return {
+        "domain": domain,
+        **replay,
+        "principle_impact": impact,
     }
 
 

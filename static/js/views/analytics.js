@@ -54,7 +54,10 @@ function renderCalibrationSvg(buckets) {
 
 export async function renderAnalytics(root) {
   const qs = state.analyticsDomain ? `?domain=${encodeURIComponent(state.analyticsDomain)}` : "";
-  const data = await api(`/api/analytics${qs}`);
+  const [data, cf] = await Promise.all([
+    api(`/api/analytics${qs}`),
+    api(`/api/analytics/counterfactual${qs}`),
+  ]);
   const b = data.brier;
   const gaugePct = b.latest_brier != null ? Math.min(100, Math.max(0, (b.latest_brier / 0.35) * 100)) : null;
   const domains = data.domains || [];
@@ -154,6 +157,59 @@ export async function renderAnalytics(root) {
                 .map((e) => `<span class="badge">${esc(e.error_category.replaceAll("_", " "))}: ${e.count}</span>`)
                 .join("")}
             </div>
+          </div>`
+        : ""
+    }
+
+    <div class="card" style="overflow-x:auto;">
+      <div class="row space-between">
+        <h2 style="margin:0;">Counterfactual Replay ("What If?")</h2>
+        ${cf.sufficient_data && cf.low_sample_warning ? `<span class="badge due">Directional only (n=${cf.evaluated_count})</span>` : ""}
+      </div>
+      <p class="muted" style="margin:4px 0 10px;">Strictly causal walk-forward replay on the same post-burn-in slice (burn-in=${cf.burn_in_count}).</p>
+      ${
+        cf.sufficient_data
+          ? `<table class="data-table">
+              <thead><tr><th>Strategy</th><th>Brier</th><th>&Delta; vs Actual</th><th>Log Score</th></tr></thead>
+              <tbody>
+                ${cf.strategies
+                  .map(
+                    (s) => `
+                  <tr>
+                    <td><b>${esc(s.label)}</b></td>
+                    <td class="num">${s.brier}</td>
+                    <td class="num" style="color:${s.delta_brier_vs_actual < 0 ? "var(--ok)" : s.delta_brier_vs_actual > 0 ? "var(--danger)" : "var(--muted)"};">${s.delta_brier_vs_actual > 0 ? "+" : ""}${s.delta_brier_vs_actual}</td>
+                    <td class="num">${s.log_score}</td>
+                  </tr>`
+                  )
+                  .join("")}
+              </tbody>
+            </table>`
+          : `<p class="muted" style="margin:0;">Unlocks at ${cf.min_total} scored binary predictions (${cf.total_count}/${cf.min_total} so far).</p>`
+      }
+    </div>
+
+    ${
+      (cf.principle_impact || []).length
+        ? `<div class="card" style="overflow-x:auto;">
+            <h2>Principle Impact</h2>
+            <p class="muted" style="margin:0 0 8px;">Observational only — harder decisions may attract more principles.</p>
+            <table class="data-table">
+              <thead><tr><th>Principle</th><th>With / Without</th><th>&Delta; Brier</th><th>&Delta; PQ</th></tr></thead>
+              <tbody>
+                ${cf.principle_impact
+                  .map(
+                    (p) => `
+                  <tr>
+                    <td><b>${esc(p.principle_text)}</b></td>
+                    <td class="num">${p.with_count} / ${p.without_count}</td>
+                    <td class="num">${p.brier_delta != null ? (p.brier_delta > 0 ? "+" : "") + p.brier_delta : "—"}</td>
+                    <td class="num">${p.pq_delta != null ? (p.pq_delta > 0 ? "+" : "") + p.pq_delta : "—"}</td>
+                  </tr>`
+                  )
+                  .join("")}
+              </tbody>
+            </table>
           </div>`
         : ""
     }

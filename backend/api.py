@@ -5,7 +5,13 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field, field_validator
 
-from backend.analytics.queries import analytics_dashboard, calibration_assist, habit_diagnostics, habit_stats
+from backend.analytics.queries import (
+    analytics_dashboard,
+    calibration_assist,
+    counterfactual_dashboard,
+    habit_diagnostics,
+    habit_stats,
+)
 from backend.config import get_db_path
 from backend.core.bias_engine import PREMORTEM_PROMPT, get_default_bias_questions
 from backend.core.lifecycle import (
@@ -512,6 +518,11 @@ def get_calibration_assist(
     confidence: Optional[float] = Query(default=None, ge=0.0, le=1.0),
 ) -> dict[str, Any]:
     return calibration_assist(entry_type=entry_type, domain=domain, confidence=confidence)
+
+
+@router.get("/analytics/counterfactual")
+def get_counterfactual(domain: Optional[str] = Query(default=None)) -> dict[str, Any]:
+    return counterfactual_dashboard(domain=domain)
 
 
 @router.get("/export/json")

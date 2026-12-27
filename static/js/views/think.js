@@ -545,8 +545,18 @@ export async function renderThink(root) {
         assistEl.classList.remove("hidden");
         return;
       }
+      const twin = info.twin;
+      const twinBlock = twin?.available
+        ? `<div class="assist-row" style="padding:6px 0;border-bottom:1px solid var(--border);margin-bottom:4px;">
+            <span><b>Your Gut:</b> ${Math.round(twin.gut_confidence * 100)}% &nbsp;·&nbsp; <b>Calibrated Twin:</b> ${Math.round(twin.twin_confidence * 100)}% <span class="muted">(${esc(twin.scope_label)})</span></span>
+            <button type="button" class="chip assist-apply-conf" data-val="${twin.twin_confidence}">Use Twin ${Math.round(twin.twin_confidence * 100)}%</button>
+          </div>`
+        : twin && !twin.available && twin.gut_confidence != null
+        ? `<div class="muted" style="font-size:12px;">Calibrated Twin unlocks at ${twin.min_samples} scored predictions (${twin.overall_count}/${twin.min_samples}).</div>`
+        : "";
       assistEl.innerHTML = `
         <div class="assist-title">Your Calibration Evidence <span class="muted num">(${esc(info.scope)}, n=${info.sample_count})</span></div>
+        ${twinBlock}
         ${info.nudges
           .map(
             (n) => `
