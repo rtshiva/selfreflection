@@ -4,8 +4,8 @@
   "description": "Local-first Personal Judgment & Forecasting System",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0f172a",
-  "theme_color": "#0f172a",
+  "background_color": "#f6f5f1",
+  "theme_color": "#2a6f74",
   "icons": [
     {
       "src": "/static/icons/icon.svg",
@@ -13,5 +13,10 @@
       "type": "image/svg+xml",
       "purpose": "any maskable"
     }
+  ],
+  "shortcuts": [
+    { "name": "New Entry", "short_name": "Think", "url": "/#think" },
+    { "name": "Due Reviews", "short_name": "Due", "url": "/#due" },
+    { "name": "Habits", "short_name": "Habits", "url": "/#habits" }
   ]
 }

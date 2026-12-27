@@ -49,17 +49,21 @@ export async function renderToday(root) {
       <button type="button" class="btn btn-sm" id="today-go-history">History &rarr;</button>
     </div>
 
-    <!-- Quick Capture Bar -->
-    <div class="card quick-capture" id="today-quick-bar">
-      <div class="quick-capture-prompt">What do you predict, decide, or want to build?</div>
-      <div class="row" style="margin-top:12px;">
-        <button type="button" class="chip" data-quick-type="prediction">Prediction</button>
-        <button type="button" class="chip" data-quick-type="decision">Decision</button>
-        <button type="button" class="chip" data-quick-type="habit">Habit</button>
+    <!-- Inline Quick Capture Bar -->
+    <div class="card">
+      <div class="row" style="gap:8px;flex-wrap:nowrap;">
+        <input type="text" id="quick-inline-input" placeholder="Capture a quick thought (Enter saves draft)..." style="font-family:var(--font-serif);font-size:16px;" />
+        <button type="button" class="btn btn-primary btn-sm" id="quick-inline-save">Save</button>
+      </div>
+      <div class="row" style="margin-top:10px;">
+        <button type="button" class="chip" data-quick-type="prediction">+ Prediction</button>
+        <button type="button" class="chip" data-quick-type="decision">+ Decision</button>
+        <button type="button" class="chip" data-quick-type="habit">+ Habit</button>
+        <span class="muted" style="margin-left:auto;font-size:12px;">Keys: <kbd>N</kbd> <kbd>D</kbd> <kbd>H</kbd> <kbd>A</kbd> <kbd>/</kbd></span>
       </div>
     </div>
 
-    <!-- Due for Review Today (only shown when items are due) -->
+    <!-- Due for Review Today (with inline True/False quick resolve for predictions) -->
     ${
       dueNow.length
         ? `<div class="card">
@@ -71,12 +75,20 @@ export async function renderToday(root) {
               .slice(0, 4)
               .map(
                 (e) => `
-              <div class="today-due-row">
-                <div>
+              <div class="today-due-row" data-due-id="${e.entry_id}">
+                <div style="flex:1;min-width:0;">
                   <div style="font-weight:600;font-size:14.5px;">${esc(e.statement)}</div>
                   <div class="muted num">${e.entry_type} · ${e.initial_confidence != null ? Math.round(e.latest_confidence * 100) + "%" : "—"} · due ${esc(e.review_date)}</div>
                 </div>
-                <button type="button" class="btn btn-primary btn-sm btn-go-review">Review</button>
+                <div class="row" style="flex-shrink:0;">
+                  ${
+                    e.entry_type === "prediction"
+                      ? `<button type="button" class="btn btn-ok btn-sm btn-qres" data-res="true">True</button>
+                         <button type="button" class="btn btn-danger btn-sm btn-qres" data-res="false">False</button>`
+                      : ""
+                  }
+                  <button type="button" class="btn btn-sm btn-go-review">Full</button>
+                </div>
               </div>`
               )
               .join("")}
@@ -157,18 +169,75 @@ export async function renderToday(root) {
     </div>
   `;
 
-  document.getElementById("today-quick-bar").addEventListener("click", (e) => {
-    const typeBtn = e.target.closest("[data-quick-type]");
-    const nextType = typeBtn?.dataset.quickType;
-    if (nextType) {
+  // Inline quick save draft
+  const qInput = document.getElementById("quick-inline-input");
+  const saveQuickDraft = async (btn) => {
+    const text = qInput.value.trim();
+    if (!text) return;
+    const run = async () => {
+      const created = await api("/api/entries", {
+        method: "POST",
+        body: JSON.stringify({
+          entry_type: "prediction",
+          statement: text,
+          initial_confidence: 0.65,
+          review_date: todayISO(14),
+          commit_now: false,
+        }),
+      });
+      state.activeDraftId = created.entry_id;
+      localStorage.setItem("judgment_active_draft_id", String(created.entry_id));
+      localStorage.removeItem("judgment_form_draft");
+      toast(`Draft #${created.entry_id} saved`);
+      qInput.value = "";
+      setTab("think");
+    };
+    if (btn) await withBusy(btn, run);
+    else try { await run(); } catch (err) { toast(err.message, true); }
+  };
+  document.getElementById("quick-inline-save").addEventListener("click", (e) => saveQuickDraft(e.currentTarget));
+  qInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      saveQuickDraft();
+    }
+  });
+
+  root.querySelectorAll("[data-quick-type]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const text = qInput.value.trim();
       localStorage.setItem(
         "judgment_form_draft",
-        JSON.stringify({ entry_type: nextType, review_date: todayISO(14), initial_confidence: 0.65, base_rate: 0.5 })
+        JSON.stringify({
+          entry_type: btn.dataset.quickType,
+          statement: text,
+          review_date: todayISO(14),
+          initial_confidence: 0.65,
+          base_rate: 0.5,
+        })
       );
       state.activeDraftId = null;
       localStorage.removeItem("judgment_active_draft_id");
-    }
-    setTab("think");
+      setTab("think");
+    });
+  });
+
+  // Inline quick True/False resolution on Today
+  root.querySelectorAll(".today-due-row").forEach((row) => {
+    const eid = Number(row.dataset.dueId);
+    row.querySelectorAll(".btn-qres").forEach((btn) => {
+      btn.addEventListener("click", (e) =>
+        withBusy(e.currentTarget, async () => {
+          const resVal = btn.dataset.res;
+          await api(`/api/entries/${eid}/review`, {
+            method: "POST",
+            body: JSON.stringify({ resolution: resVal }),
+          });
+          toast(`Resolved as ${resVal}`);
+          renderToday(root);
+        })
+      );
+    });
   });
 
   document.getElementById("today-go-history")?.addEventListener("click", () => setTab("history"));

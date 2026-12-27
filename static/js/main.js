@@ -44,8 +44,33 @@ document.getElementById("side-export-json")?.addEventListener("click", () =>
   downloadExport("/api/export/json", "judgment_archive.json")
 );
 
+// Desktop keyboard shortcuts (ignored when typing inside inputs)
+document.addEventListener("keydown", (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const tag = (e.target?.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable) return;
+  const key = e.key.toLowerCase();
+  if (key === "t") setTab("today");
+  else if (key === "n") setTab("think");
+  else if (key === "d") setTab("due");
+  else if (key === "h") setTab("habits");
+  else if (key === "a") setTab("analytics");
+  else if (key === "r") setTab("principles");
+  else if (key === "/") {
+    e.preventDefault();
+    setTab("history").then(() => document.getElementById("h-search")?.focus());
+  }
+});
+
 (async function boot() {
   applyTheme(localStorage.getItem("judgment_theme"));
+  const hashTab = window.location.hash.replace("#", "");
+  if (["today", "think", "due", "history", "habits", "analytics", "principles"].includes(hashTab)) {
+    state.tab = hashTab;
+    document.querySelectorAll(".nav-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tab === hashTab);
+    });
+  }
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }

@@ -18,6 +18,34 @@ const FALLBACK_PROMPTS = [
   "Are you overweighting a recent or vivid example?",
 ];
 
+const TEMPLATES = [
+  {
+    label: "Schedule bet",
+    entry_type: "prediction",
+    domain: "work",
+    statement: "Project X will ship on or before ",
+    resolution_criteria: "Merged/released and usable in production by the review date.",
+    confidence: 0.65,
+    days: 14,
+  },
+  {
+    label: "Purchase decision",
+    entry_type: "decision",
+    domain: "finance",
+    statement: "Should I buy ",
+    resolution_criteria: "Used consistently and worth the cost after 30 days.",
+    confidence: 0.65,
+    days: 30,
+  },
+  {
+    label: "Daily habit",
+    entry_type: "habit",
+    domain: "health",
+    cue_if: "After morning coffee",
+    action_then: "Take a 15-minute walk",
+  },
+];
+
 export async function renderThink(root) {
   const [principles, drafts, allRecent] = await Promise.all([
     api("/api/principles"),
@@ -97,6 +125,15 @@ export async function renderThink(root) {
         <button type="button" class="seg-btn ${entryType === "habit" ? "active" : ""}" data-type="habit" ${activeDraft ? "disabled" : ""}>Habit</button>
       </div>
       <input type="hidden" id="f-type" value="${entryType}" />
+
+      ${
+        !activeDraft
+          ? `<div class="chip-row" style="margin:0 0 10px;">
+              <span class="muted" style="font-size:12px;">Templates:</span>
+              ${TEMPLATES.map((t, i) => `<button type="button" class="chip" style="min-height:28px;padding:3px 10px;font-size:12px;" data-tpl="${i}">${esc(t.label)}</button>`).join("")}
+            </div>`
+          : ""
+      }
 
       <!-- Main Statement -->
       <label for="f-statement" id="lbl-statement" class="sr-only">Statement</label>
@@ -193,16 +230,23 @@ export async function renderThink(root) {
           ${
             principles.length
               ? `<div style="margin-top:10px;">
-                  <label>Apply Relevant Principles</label>
-                  <div class="chip-row">
-                    ${principles
-                      .map(
-                        (p) => `
-                        <label class="chip-check">
+                  <label>Apply Relevant Principles <span class="muted" style="font-weight:400;">(matching domain shown first)</span></label>
+                  <div class="chip-row" id="principles-list">
+                    ${[...principles]
+                      .sort((a, b) => {
+                        const dm = currentDomain.trim().toLowerCase();
+                        const am = dm && (a.domain || "").toLowerCase() === dm ? 0 : 1;
+                        const bm = dm && (b.domain || "").toLowerCase() === dm ? 0 : 1;
+                        return am - bm;
+                      })
+                      .map((p) => {
+                        const isMatch = currentDomain.trim() && (p.domain || "").toLowerCase() === currentDomain.trim().toLowerCase();
+                        return `
+                        <label class="chip-check" data-pdomain="${esc((p.domain || "").toLowerCase())}" style="${isMatch ? "border-color:var(--accent);background:var(--accent-soft);" : ""}">
                           <input type="checkbox" class="chk-principle" value="${p.principle_id}" ${linkedPrincipleIds.has(p.principle_id) ? "checked" : ""} />
                           <span>${esc(p.principle_text)}</span>
-                        </label>`
-                      )
+                        </label>`;
+                      })
                       .join("")}
                   </div>
                 </div>`
@@ -228,7 +272,10 @@ export async function renderThink(root) {
       <div class="disclosure-body">
         <div class="row space-between" style="margin-bottom:8px;">
           <span class="muted"><kbd>Enter</kbd> Self · <kbd>Ctrl+Enter</kbd> Critic · Tap bubble to flip</span>
-          <button type="button" class="btn btn-sm" id="btn-critic-prompt">Drop Critic Prompt</button>
+          <div class="row">
+            <button type="button" class="btn btn-sm" id="btn-critic-prompt">Drop Critic Prompt</button>
+            <button type="button" class="btn btn-sm" id="btn-ask-llm-critic">Ask Local Critic</button>
+          </div>
         </div>
         <div class="chat-box" id="chat-box">
           ${
@@ -596,12 +643,64 @@ export async function renderThink(root) {
 
   document.getElementById("btn-send-self").addEventListener("click", (e) => sendMsg("self", null, e.currentTarget));
   document.getElementById("btn-send-critic").addEventListener("click", (e) => sendMsg("critic", null, e.currentTarget));
+  root.querySelectorAll("[data-tpl]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tpl = TEMPLATES[Number(btn.dataset.tpl)];
+      if (!tpl) return;
+      root.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.type === tpl.entry_type));
+      typeEl.value = tpl.entry_type;
+      syncTypeUI();
+      if (tpl.domain) {
+        domainEl.value = tpl.domain;
+        syncDomainChips();
+      }
+      if (tpl.statement) stmtEl.value = tpl.statement;
+      if (tpl.resolution_criteria) {
+        document.getElementById("f-resolution").value = tpl.resolution_criteria;
+      }
+      if (tpl.confidence != null) {
+        confEl.value = tpl.confidence;
+        syncConfChips();
+      }
+      if (tpl.days) {
+        dateEl.value = todayISO(tpl.days);
+        syncDateChips();
+      }
+      if (tpl.cue_if) document.getElementById("f-cue").value = tpl.cue_if;
+      if (tpl.action_then) document.getElementById("f-action").value = tpl.action_then;
+      saveLocalBuffer();
+      stmtEl.focus();
+    });
+  });
+
   document.getElementById("btn-critic-prompt").addEventListener("click", (e) => {
     const pool = state.meta?.bias_questions?.map((q) => q.question) || FALLBACK_PROMPTS;
     const q = pool[state.criticPromptIdx % pool.length];
     state.criticPromptIdx += 1;
     sendMsg("critic", q, e.currentTarget);
   });
+
+  document.getElementById("btn-ask-llm-critic").addEventListener("click", (e) =>
+    withBusy(e.currentTarget, async () => {
+      const eid = await ensureDraftId("Untitled thought");
+      const res = await api(`/api/entries/${eid}/critic-suggest`, { method: "POST" });
+      const s = res.suggestion;
+      const parts = [s.critique];
+      if (s.premortem_risks?.length) {
+        parts.push("Risks: " + s.premortem_risks.join(" • "));
+      }
+      if (s.resolution_feedback) {
+        parts.push("Criteria: " + s.resolution_feedback);
+      }
+      await api(`/api/entries/${eid}/messages`, {
+        method: "POST",
+        body: JSON.stringify({ role: "critic", text: parts.join("\n") }),
+      });
+      state.scratchpadOpen = true;
+      toast(`Critic replied (${res.model})`);
+      await refreshChatOnly();
+    })
+  );
 
   msgInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
