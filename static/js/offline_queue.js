@@ -64,8 +64,13 @@ export async function flushOfflineQueue(apiFn) {
       await apiFn(item.path, { method: item.method, body: JSON.stringify(item.body) }, false, false);
       await removeQueuedMutation(item.id);
       flushed += 1;
-    } catch {
-      // Stop FIFO replay on first failure to preserve ordering
+    } catch (err) {
+      const s = err?.status;
+      // Drop permanent 4xx errors so one bad item never stalls the FIFO queue forever
+      if (s && s >= 400 && s < 500 && s !== 401 && s !== 408 && s !== 429) {
+        await removeQueuedMutation(item.id);
+        continue;
+      }
       break;
     }
   }

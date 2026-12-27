@@ -34,7 +34,9 @@ export async function api(path, opts = {}, _retried = false, allowQueue = true) 
         return api(path, opts, true, allowQueue);
       }
     }
-    throw new Error(msg);
+    const err = new Error(msg);
+    err.status = res.status;
+    throw err;
   }
   const ct = res.headers.get("content-type") || "";
   return ct.includes("application/json") ? res.json() : res.text();

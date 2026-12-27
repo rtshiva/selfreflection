@@ -5,6 +5,7 @@ No SQLite or framework imports — operates on plain lists of dicts so every
 property (monotonic safety, bounds, zero leakage) is directly unit-testable.
 """
 import math
+from datetime import datetime, timezone
 from typing import Any
 
 LOG_EPS = 1e-6
@@ -129,6 +130,18 @@ def _score_predictions(pairs: list[tuple[float, float]]) -> tuple[float, float]:
     return round(brier, 4), round(log_s, 4)
 
 
+def _sort_ts(raw: str | None) -> float:
+    if not raw:
+        return 0.0
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return 0.0
+
+
 def counterfactual_replay(
     rows: list[dict[str, Any]],
     burn_in: int = DEFAULT_BURN_IN,
@@ -141,7 +154,7 @@ def counterfactual_replay(
     """
     ordered = sorted(
         [r for r in rows if r.get("confidence") is not None and r.get("outcome") in (0.0, 1.0)],
-        key=lambda r: (r.get("reviewed_at") or "", int(r.get("entry_id") or 0)),
+        key=lambda r: (_sort_ts(r.get("reviewed_at")), int(r.get("entry_id") or 0)),
     )
     total = len(ordered)
     if total < min_total or total <= burn_in:

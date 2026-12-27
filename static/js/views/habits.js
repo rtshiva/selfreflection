@@ -115,11 +115,17 @@ export async function renderHabits(root) {
       pill.addEventListener("click", (e) =>
         withBusy(e.currentTarget, async () => {
           const next = nextStatus(pill.dataset.cur);
-          await api(`/api/entries/${eid}/habit-logs`, {
+          const res = await api(`/api/entries/${eid}/habit-logs`, {
             method: "POST",
             queueOffline: true,
             body: JSON.stringify({ log_date: pill.dataset.date, status: next }),
           });
+          if (res?.queued) {
+            pill.dataset.cur = next;
+            pill.classList.remove("done", "miss", "skip");
+            pill.classList.add(next === "done" ? "done" : next === "missed" ? "miss" : "skip");
+            return;
+          }
           toast(`${pill.dataset.date}: ${next}`);
           renderHabits(root);
         })

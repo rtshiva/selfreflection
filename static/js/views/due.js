@@ -229,6 +229,17 @@ export async function renderDue(root) {
     const step1 = card.querySelector(".rev-step-1");
     const step2 = card.querySelector(".rev-step-2");
     card.querySelector(".btn-rev-next")?.addEventListener("click", () => {
+      const resVal = card.querySelector(".rev-res").value;
+      const outVal = card.querySelector(".rev-out").value;
+      const isPred = card.querySelector(".badge.prediction") != null;
+      if (isPred && !resVal) {
+        toast("Pick a resolution (True / False / Ambiguous / Cancelled) first", true);
+        return;
+      }
+      if (!isPred && !resVal && !outVal) {
+        toast("Pick a subjective outcome or resolution first", true);
+        return;
+      }
       origBlock.classList.remove("hidden");
       peekBtn.textContent = "Hide original confidence";
       step1.classList.add("hidden");

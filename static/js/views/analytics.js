@@ -1,5 +1,5 @@
 import { api } from "../api.js";
-import { emptyStateHtml, esc, setTab, state } from "../ui.js";
+import { emptyStateHtml, esc, setTab, state, todayISO } from "../ui.js";
 
 const CHART_ICON = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 19h18"/><path d="M5 15l4-4 4 3 6-7"/></svg>`;
 
@@ -53,10 +53,12 @@ function renderCalibrationSvg(buckets) {
 }
 
 export async function renderAnalytics(root) {
-  const qs = state.analyticsDomain ? `?domain=${encodeURIComponent(state.analyticsDomain)}` : "";
+  const params = new URLSearchParams({ today: todayISO() });
+  if (state.analyticsDomain) params.set("domain", state.analyticsDomain);
+  const cfQs = state.analyticsDomain ? `?domain=${encodeURIComponent(state.analyticsDomain)}` : "";
   const [data, cf] = await Promise.all([
-    api(`/api/analytics${qs}`),
-    api(`/api/analytics/counterfactual${qs}`),
+    api(`/api/analytics?${params.toString()}`),
+    api(`/api/analytics/counterfactual${cfQs}`),
   ]);
   const b = data.brier;
   const gaugePct = b.latest_brier != null ? Math.min(100, Math.max(0, (b.latest_brier / 0.35) * 100)) : null;

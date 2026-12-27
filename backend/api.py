@@ -36,6 +36,7 @@ from backend.core.lifecycle import (
     reset_all_safe,
     review_entry_safe,
     toggle_thought_message_safe,
+    unapply_principle_safe,
     update_draft_safe,
     update_principle_safe,
 )
@@ -490,11 +491,28 @@ def link_principle(entry_id: int, principle_id: int) -> dict[str, bool]:
     return {"linked": True}
 
 
+@router.delete("/entries/{entry_id}/principles/{principle_id}")
+def unlink_principle(entry_id: int, principle_id: int) -> dict[str, bool]:
+    try:
+        unapply_principle_safe(entry_id, principle_id)
+    except (ValueError, LookupError) as exc:
+        _handle_err(exc)
+    return {"linked": False}
+
+
 # ---------------- Analytics, Export, Backup & Reset ----------------
 
 @router.get("/analytics")
-def get_analytics(domain: Optional[str] = Query(default=None)) -> dict[str, Any]:
-    return analytics_dashboard(domain=domain)
+def get_analytics(
+    domain: Optional[str] = Query(default=None),
+    today: Optional[str] = Query(default=None, pattern=ISO_DATE_PATTERN),
+) -> dict[str, Any]:
+    if today is not None:
+        try:
+            date.fromisoformat(today)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid calendar date for 'today': {today}") from exc
+    return analytics_dashboard(domain=domain, today_str=today)
 
 
 @router.get("/analytics/stale")

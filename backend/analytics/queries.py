@@ -1,5 +1,5 @@
 import math
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from backend.analytics.calibration import counterfactual_replay, predict_twin, principle_impact
@@ -476,7 +476,10 @@ def _parse_iso_ts(raw: str | None) -> float | None:
     if not raw:
         return None
     try:
-        return datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
     except ValueError:
         return None
 
@@ -735,7 +738,7 @@ def counterfactual_dashboard(domain: str | None = None) -> dict[str, Any]:
     }
 
 
-def analytics_dashboard(domain: str | None = None) -> dict[str, Any]:
+def analytics_dashboard(domain: str | None = None, today_str: str | None = None) -> dict[str, Any]:
     return {
         "domain": domain,
         "domains": list_distinct_domains(),
@@ -743,7 +746,7 @@ def analytics_dashboard(domain: str | None = None) -> dict[str, Any]:
             **brier_summary(domain),
             "time_weighted_brier": time_weighted_brier(domain),
         },
-        "rolling": rolling_brier(domain),
+        "rolling": rolling_brier(domain, today_str=today_str),
         "calibration": calibration_buckets(domain),
         "domain_breakdown": domain_breakdown(),
         "error_breakdown": error_breakdown(domain),

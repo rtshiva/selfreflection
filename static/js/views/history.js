@@ -43,10 +43,14 @@ export async function renderHistory(root) {
               <span class="muted">#${e.entry_id}</span>
             </div>
             <div class="entry-title">${esc(e.statement)}</div>
-            <p class="muted num">
-              Initial: ${e.initial_confidence != null ? Math.round(e.initial_confidence * 100) + "%" : "—"}
-              ${e.update_count ? ` &rarr; Latest: ${Math.round(e.latest_confidence * 100)}%` : ""}
-            </p>
+            ${
+              e.entry_type === "habit"
+                ? `<p class="muted">If <b>${esc(e.cue_if || "—")}</b>, then <b>${esc(e.action_then || "—")}</b></p>`
+                : `<p class="muted num">
+                    Initial: ${e.initial_confidence != null ? Math.round(e.initial_confidence * 100) + "%" : "—"}
+                    ${e.update_count ? ` &rarr; Latest: ${Math.round(e.latest_confidence * 100)}%` : ""}
+                  </p>`
+            }
             <button class="btn btn-sm btn-expand-hist">View Details / Add Learning</button>
             <div class="hist-detail hidden" style="margin-top:12px;"></div>
           </div>`
@@ -73,6 +77,7 @@ export async function renderHistory(root) {
     const end = e.target.selectionEnd;
     clearTimeout(st);
     st = setTimeout(async () => {
+      if (state.tab !== "history") return;
       state.historySearch = e.target.value;
       await renderHistory(root);
       const next = document.getElementById("h-search");

@@ -780,8 +780,16 @@ export async function renderThink(root) {
         });
         localStorage.removeItem("judgment_form_draft");
       }
-      for (const pid of selectedPrincipleIds()) {
+      const selectedIds = new Set(selectedPrincipleIds());
+      for (const pid of selectedIds) {
         await api(`/api/entries/${res.entry_id}/principles/${pid}`, { method: "POST" });
+      }
+      if (activeDraft) {
+        for (const oldPid of linkedPrincipleIds) {
+          if (!selectedIds.has(oldPid)) {
+            await api(`/api/entries/${res.entry_id}/principles/${oldPid}`, { method: "DELETE" });
+          }
+        }
       }
       state.activeDraftId = res.entry_id;
       localStorage.setItem("judgment_active_draft_id", String(res.entry_id));
@@ -840,8 +848,16 @@ export async function renderThink(root) {
         });
         eid = created.entry_id;
       }
-      for (const pid of selectedPrincipleIds()) {
+      const selectedIds = new Set(selectedPrincipleIds());
+      for (const pid of selectedIds) {
         await api(`/api/entries/${eid}/principles/${pid}`, { method: "POST" });
+      }
+      if (activeDraft) {
+        for (const oldPid of linkedPrincipleIds) {
+          if (!selectedIds.has(oldPid)) {
+            await api(`/api/entries/${eid}/principles/${oldPid}`, { method: "DELETE" });
+          }
+        }
       }
       state.activeDraftId = null;
       state.rigorOpen = false;

@@ -803,6 +803,24 @@ def link_principle(entry_id: int, principle_id: int, increment: bool = False) ->
         conn.close()
 
 
+def unlink_principle(entry_id: int, principle_id: int) -> bool:
+    conn = get_connection()
+    try:
+        cur = conn.execute(
+            "DELETE FROM principle_links WHERE entry_id = ? AND principle_id = ?",
+            (entry_id, principle_id),
+        )
+        if cur.rowcount > 0:
+            conn.execute(
+                "UPDATE principles SET times_applied = MAX(0, times_applied - 1) WHERE principle_id = ?",
+                (principle_id,),
+            )
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
 def get_linked_principles(entry_id: int) -> list[dict[str, Any]]:
     conn = get_connection()
     try:

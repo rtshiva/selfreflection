@@ -288,11 +288,17 @@ export async function renderToday(root) {
         withBusy(e.currentTarget, async () => {
           const savedText = qInput?.value || "";
           const next = nextStatus(pill.dataset.cur);
-          await api(`/api/entries/${eid}/habit-logs`, {
+          const res = await api(`/api/entries/${eid}/habit-logs`, {
             method: "POST",
             queueOffline: true,
             body: JSON.stringify({ log_date: pill.dataset.date, status: next }),
           });
+          if (res?.queued) {
+            pill.dataset.cur = next;
+            pill.classList.remove("done", "miss", "skip");
+            pill.classList.add(next === "done" ? "done" : next === "missed" ? "miss" : "skip");
+            return;
+          }
           toast(`${pill.dataset.date}: ${next}`);
           await renderToday(root);
           const nextInput = document.getElementById("quick-inline-input");

@@ -236,6 +236,8 @@ def review_entry_safe(
         raise LookupError("Entry not found")
     if entry["status"] == "draft":
         raise ValueError("Commit the entry before reviewing it")
+    if entry["status"] == "archived":
+        raise ValueError("Cannot review an archived entry")
     if repository.get_review(entry_id) is not None:
         raise ValueError("Entry has already been reviewed")
     if resolution is not None and resolution not in VALID_RESOLUTIONS:
@@ -280,6 +282,8 @@ def log_habit_safe(
         raise LookupError("Entry not found")
     if entry["entry_type"] != "habit":
         raise ValueError("Habit logs are only valid for habit entries")
+    if entry["status"] != "open":
+        raise ValueError("Habit logs are only allowed on open habits")
     if status is None and completed is None:
         raise ValueError("Either 'status' or 'completed' must be provided")
     if status is not None and status not in VALID_HABIT_STATUSES:
@@ -379,6 +383,15 @@ def apply_principle_safe(entry_id: int, principle_id: int) -> None:
     if not repository.get_principle(principle_id):
         raise LookupError("Principle not found")
     repository.link_principle(entry_id, principle_id, increment=True)
+
+
+def unapply_principle_safe(entry_id: int, principle_id: int) -> None:
+    entry = repository.get_entry(entry_id)
+    if not entry:
+        raise LookupError("Entry not found")
+    if entry["is_locked"] == 1:
+        raise ValueError("Cannot unlink principles from a locked entry")
+    repository.unlink_principle(entry_id, principle_id)
 
 
 def reset_all_safe(confirm: str) -> dict[str, Any]:
